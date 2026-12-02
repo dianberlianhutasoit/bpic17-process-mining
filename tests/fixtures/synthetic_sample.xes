@@ -1,0 +1,278 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<log xes.version="1849-2016" xes.features="nested-attributes" xmlns="http://www.xes-standard.org/">
+	<extension name="Time" prefix="time" uri="http://www.xes-standard.org/time.xesext" />
+	<extension name="Concept" prefix="concept" uri="http://www.xes-standard.org/concept.xesext" />
+	<extension name="Lifecycle" prefix="lifecycle" uri="http://www.xes-standard.org/lifecycle.xesext" />
+	<extension name="Organizational" prefix="org" uri="http://www.xes-standard.org/org.xesext" />
+	<string key="origin" value="csv" />
+	<trace>
+		<string key="concept:name" value="C01" />
+		<event>
+			<string key="concept:name" value="Submit" />
+			<date key="time:timestamp" value="2025-01-01T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-01T14:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+		<event>
+			<string key="concept:name" value="Archive" />
+			<date key="time:timestamp" value="2025-01-02T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R3" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C02" />
+		<event>
+			<string key="concept:name" value="Submit" />
+			<date key="time:timestamp" value="2025-01-02T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-04T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C03" />
+		<event>
+			<string key="concept:name" value="Audit" />
+			<date key="time:timestamp" value="2025-01-03T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="start" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Audit" />
+			<date key="time:timestamp" value="2025-01-04T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Audit" />
+			<date key="time:timestamp" value="2025-01-05T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="start" />
+			<string key="org:resource" value="R2" />
+		</event>
+		<event>
+			<string key="concept:name" value="Audit" />
+			<date key="time:timestamp" value="2025-01-06T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C04" />
+		<event>
+			<string key="concept:name" value="Audit" />
+			<date key="time:timestamp" value="2025-01-04T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="start" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Audit" />
+			<date key="time:timestamp" value="2025-01-04T12:00:00+00:00" />
+			<string key="lifecycle:transition" value="start" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Audit" />
+			<date key="time:timestamp" value="2025-01-05T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C05" />
+		<event>
+			<string key="concept:name" value="Submit" />
+			<date key="time:timestamp" value="2025-01-05T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-06T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-07T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C06" />
+		<event>
+			<string key="concept:name" value="Submit" />
+			<date key="time:timestamp" value="2025-01-06T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-07T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-08T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C07" />
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-07T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-08T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="UNKNOWN" />
+		</event>
+		<event>
+			<string key="concept:name" value="Review" />
+			<date key="time:timestamp" value="2025-01-09T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C08" />
+		<event>
+			<string key="concept:name" value="A" />
+			<date key="time:timestamp" value="2025-01-08T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="X" />
+			<date key="time:timestamp" value="2025-01-09T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+		<event>
+			<string key="concept:name" value="Y" />
+			<date key="time:timestamp" value="2025-01-10T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+		<event>
+			<string key="concept:name" value="B" />
+			<date key="time:timestamp" value="2025-01-11T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R3" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C09" />
+		<event>
+			<string key="concept:name" value="B" />
+			<date key="time:timestamp" value="2025-01-09T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="X" />
+			<date key="time:timestamp" value="2025-01-10T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+		<event>
+			<string key="concept:name" value="A" />
+			<date key="time:timestamp" value="2025-01-11T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R3" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C10" />
+		<event>
+			<string key="concept:name" value="B" />
+			<date key="time:timestamp" value="2025-01-10T09:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="A" />
+			<date key="time:timestamp" value="2025-01-10T09:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C11" />
+		<event>
+			<string key="concept:name" value="A" />
+			<date key="time:timestamp" value="2025-01-11T09:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="B" />
+			<date key="time:timestamp" value="2025-01-11T09:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C12" />
+		<event>
+			<string key="concept:name" value="A" />
+			<date key="time:timestamp" value="2025-01-12T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C13" />
+		<event>
+			<string key="concept:name" value="A" />
+			<date key="time:timestamp" value="2025-01-13T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="X" />
+			<date key="time:timestamp" value="2025-01-13T16:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R1" />
+		</event>
+		<event>
+			<string key="concept:name" value="A" />
+			<date key="time:timestamp" value="2025-01-14T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R2" />
+		</event>
+	</trace>
+	<trace>
+		<string key="concept:name" value="C14" />
+		<event>
+			<string key="concept:name" value="Init" />
+			<date key="time:timestamp" value="2025-01-14T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R4" />
+		</event>
+		<event>
+			<string key="concept:name" value="Close" />
+			<date key="time:timestamp" value="2025-01-15T08:00:00+00:00" />
+			<string key="lifecycle:transition" value="complete" />
+			<string key="org:resource" value="R4" />
+		</event>
+	</trace>
+</log>
