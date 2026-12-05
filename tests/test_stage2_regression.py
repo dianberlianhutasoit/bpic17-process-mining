@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QApplication
 
 from src.case_explorer import CaseExplorerWidget
 from src.constants import COL_ACTIVITY, COL_CASE_ID
-from src.data_loader import load_xes
+from src.data_loader import EventLogLoadError, load_xes
 from src.discovery import DiscoveryError, discover_model
 from src.evaluation import evaluate_model
 from src.exporter import (
@@ -213,6 +213,107 @@ def test_synthetic_xes_file_gives_same_result_as_dataframe(synthetic_xes_path, s
     _, from_frame = apply_chain(synthetic_df, CHAIN)
     assert from_file["case_ids"] == from_frame["case_ids"]
 
+
+
+# ------------------------------------------------------ import gagal
+def _variant(source: Path, target: Path, drop: tuple[str, ...] = (), cut: int | None = None) -> Path:
+    """Salinan XES sintetis tanpa baris atribut tertentu, atau dipotong agar rusak."""
+    lines = source.read_text(encoding="utf-8").splitlines()
+    lines = [line for line in lines if not any(f'key="{key}"' in line for key in drop)]
+    target.write_text("\n".join(lines[:cut] if cut else lines), encoding="utf-8")
+    return target
+
+
+@pytest.mark.parametrize(
+    ("name", "drop", "cut", "mention"),
+    [
+        ("rusak.xes", (), 40, "rusak.xes"),
+        ("tanpa_timestamp.xes", ("time:timestamp",), None, "time:timestamp"),
+        ("bukan_xes.csv", (), None, ".xes"),
+        ("kosong.xes", (), None, "0 byte"),
+    ],
+)
+def test_failed_import_gives_clear_message_and_keeps_active_log(
+    synthetic_xes_path, synthetic_df, explorer, app, tmp_path, name, drop, cut, mention
+) -> None:
+    # Log aktif dan model lama sudah tampil sebelum impor file yang gagal.
+    active, last = apply_chain(synthetic_df, CHAIN)
+    explorer.set_log(active)
+    viewer = PetriNetViewer()
+    viewer.set_rendered(discover_model(active, "alpha"), b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+
+    bad = tmp_path / name
+    if name == "kosong.xes":
+        bad.write_bytes(b"")
+    else:
+        _variant(synthetic_xes_path, bad, drop, cut)
+    with pytest.raises(EventLogLoadError) as info:  # satu kelas error untuk ditangkap GUI
+        load_xes(bad)
+    assert mention in str(info.value)
+
+    assert listed(explorer) == last["case_ids"]
+    assert viewer.has_model()
+    viewer.close()
+
+
+def test_log_without_lifecycle_and_resource_loads_with_warnings(synthetic_xes_path, tmp_path) -> None:
+    path = _variant(synthetic_xes_path, tmp_path / "minimal.xes", drop=("lifecycle:transition", "org:resource"))
+    loaded = load_xes(path)
+    assert loaded.status == "loaded_with_warnings"
+    assert any("lifecycle:transition" in w for w in loaded.warnings)
+    assert any("org:resource" in w for w in loaded.warnings)
+
+    df = loaded.dataframe
+    assert apply_filter(df, {"type": "contains", "activity": "Review"})["case_ids"] == [
+        "C01", "C02", "C05", "C06", "C07"]
+    # Filter yang butuh lifecycle ditolak dengan pesan; tanpa lifecycle tetap jalan.
+    with pytest.raises(ValueError, match="lifecycle:transition"):
+        apply_filter(df, {"type": "repeated", "activity": "Review", "min_count": 2, "lifecycle": "complete"})
+    repeated = apply_filter(df, {"type": "repeated", "activity": "Review", "min_count": 2, "lifecycle": None})
+    assert repeated["case_ids"] == ["C05", "C06", "C07"]
+    assert discover_model(df, "inductive")["metadata"]["case_count"] == 14
+
+
+# ------------------------------------------------------ pergantian model
+@needs_dot
+def test_switching_model_replaces_picture_and_summary(synthetic_df, app, tmp_path) -> None:
+    viewer = PetriNetViewer()
+    alpha, inductive = (discover_model(synthetic_df, a) for a in ("alpha", "inductive"))
+    silent = sum(t.label is None for t in inductive["net"].transitions)
+    assert silent > 0 and all(t.label is not None for t in alpha["net"].transitions)
+
+    viewer.set_model(alpha)
+    assert viewer.info_label.text().startswith("Alpha Miner")
+    viewer.export_image(tmp_path / "alpha.svg")
+
+    viewer.set_model(inductive)
+    assert viewer.info_label.text().startswith("Inductive Miner (noise_threshold = 0.0)")
+    assert f"({silent} silent)" in viewer.info_label.text()
+    assert len(viewer.scene.items()) == 1  # gambar lama tidak menumpuk
+    viewer.export_image(tmp_path / "inductive.svg")
+
+    def black_nodes(path: Path) -> int:
+        svg = path.read_text(encoding="utf-8")
+        nodes = re.findall(r'<g id="node\d+" class="node">(.*?)</g>', svg, flags=re.S)
+        return sum('fill="black"' in n and "<polygon" in n for n in nodes)
+
+    assert black_nodes(tmp_path / "alpha.svg") == 0
+    assert black_nodes(tmp_path / "inductive.svg") == silent
+    viewer.close()
+
+
+@needs_dot
+def test_new_filter_clears_old_model_before_new_discovery(synthetic_df, app) -> None:
+    viewer = PetriNetViewer()
+    viewer.set_model(discover_model(synthetic_df, "inductive"))
+    assert "log: 14 case, 38 event" in viewer.info_label.text()
+
+    active, _ = apply_chain(synthetic_df, CHAIN)  # filter berubah: model lama tidak berlaku
+    viewer.clear()
+    assert not viewer.has_model() and not viewer.btn_export.isEnabled()
+    viewer.set_model(discover_model(active, "inductive"))
+    assert "log: 3 case, 9 event" in viewer.info_label.text()
+    viewer.close()
 
 # ================================================================ 2. Sepsis
 needs_sepsis = pytest.mark.skipif(not SEPSIS_PATH.exists(), reason=f"{SEPSIS_PATH} tidak ada")

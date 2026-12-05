@@ -15,8 +15,8 @@ Tanggal uji: 5 Desember 2026. Kode: `stage2/dev` commit `2c42cbe` (PR #9 sampai 
 
 | Pengujian | Hasil |
 | --- | --- |
-| Seluruh test otomatis (`python -m pytest`) | 319 passed, 11 skipped (10 test regression butuh flag di bawah, 1 test BPIC17 loader Tahap 1) |
-| Regression penuh (`RUN_STAGE2_FULL=1`, `RUN_BPIC17_FULL=1`) | `tests/test_stage2_regression.py`: 32 passed (7 menit 9 detik) |
+| Seluruh test otomatis (`python -m pytest`) | 326 passed, 11 skipped (10 test regression butuh flag di bawah, 1 test BPIC17 loader Tahap 1) |
+| Regression penuh (`RUN_STAGE2_FULL=1`, `RUN_BPIC17_FULL=1`) | `tests/test_stage2_regression.py`: 32 passed (7 menit 9 detik); 7 test impor gagal dan pergantian model ditambahkan sesudahnya dan lulus di mode default |
 | Skenario Sepsis: filter engine dibandingkan hitungan pandas manual | 7 dari 7 sama |
 | Jawaban Tahap 1 (BPIC17) lewat filter generik | 8 dari 8 sama |
 | Kerusakan kode buatan (mutation check) | 10 dari 10 tertangkap oleh `tests/test_stage2_regression.py` (2 mutasi lain ternyata tidak mengubah perilaku) |
@@ -34,7 +34,7 @@ Dataset tidak ikut di repository. Test Sepsis jalan otomatis bila file ada di `d
 | `tests/test_petri_net_viewer.py` | 29 | Render SVG/PNG, marking, transisi silent, zoom/fit, ekspor gambar, Graphviz tidak ada |
 | `tests/test_case_explorer.py` | 36 | Daftar case dari log aktif, pencarian, urutan trace, atribut opsional |
 | `tests/test_exporter.py` | 41 | Ekspor Tahap 1, statistik log aktif, hasil filter, desimal, UTF-8 |
-| `tests/test_stage2_regression.py` | 32 | Alur log aktif ke semua modul (bagian 3 sampai 5) |
+| `tests/test_stage2_regression.py` | 39 | Alur log aktif ke semua modul, impor gagal, pergantian model (bagian 3 sampai 5) |
 | Test Tahap 1 lain | 124 | Loader, analisis 11.x, GUI Tahap 1, integrasi Tahap 1 |
 
 ## 3. Alur log aktif (log sintetis)
@@ -52,6 +52,10 @@ Pola rantai filter mengikuti `docs/stage2_filter_report.md` bagian 7, yaitu cara
 | Timestamp sama | C10 (B lalu A) dan C11 (A lalu B) mengikuti urutan XES di filter dan di Case Explorer | Lulus |
 | Log tanpa `org:resource` | `same_resource` ditolak dengan pesan yang menyebut kolomnya; filter lain, Case Explorer, discovery, dan ekspor jalan | Lulus |
 | File XES sintetis | Hasil sama dengan DataFrame yang sama | Lulus |
+| Impor gagal: XES rusak, tanpa `time:timestamp`, bukan `.xes`, file 0 byte | Satu kelas error (`EventLogLoadError`) dengan pesan yang menyebut nama file/atribut; log aktif di Case Explorer dan model di viewer tetap | Lulus |
+| Log tanpa `lifecycle:transition` dan `org:resource` | Termuat dengan peringatan; filter yang butuh lifecycle ditolak dengan pesan; filter lain dan discovery jalan | Lulus |
+| Ganti model Alpha ke Inductive di viewer | Ringkasan dan gambar ikut berganti; gambar lama tidak menumpuk; SVG ekspor Alpha 0 transisi silent, Inductive sesuai jumlah silent | Lulus |
+| Filter berubah setelah discovery | Viewer dikosongkan (ekspor nonaktif), model baru memakai log aktif baru | Lulus |
 
 ## 4. Validasi Sepsis
 
