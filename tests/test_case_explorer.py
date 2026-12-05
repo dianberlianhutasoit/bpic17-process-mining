@@ -288,3 +288,108 @@ def test_clear_resets_everything(explorer) -> None:
     assert trace(explorer).empty
     assert explorer.search_edit.text() == ""
     assert explorer.trace_label.text() == HINT_NO_LOG
+
+
+# ---------------------------------------------------- Tahap 2: log aktif hasil filter
+def test_case_list_shows_counts_times_and_duration(explorer) -> None:
+    listing = explorer.case_table.model().dataframe
+    assert list(listing.columns) == [COL_CASE_ID, "jumlah_event", "mulai", "selesai", "durasi_hari"]
+    rows = listing.set_index(COL_CASE_ID)
+    assert rows.loc["C1"].tolist() == [3, "2020-01-01 10:00:00", "2020-01-03 10:00:00", 2.0]
+    assert rows.loc["C2", "durasi_hari"] == 1.0
+    assert rows.loc["C10", "durasi_hari"] == 0.0
+
+
+def test_search_keeps_case_details(explorer) -> None:
+    explorer.search_edit.setText("c2")
+    listing = explorer.case_table.model().dataframe
+    assert listing[COL_CASE_ID].tolist() == ["C2"]
+    assert listing["jumlah_event"].tolist() == [2]
+
+
+def test_log_label_shows_size_and_description(app, df) -> None:
+    widget = CaseExplorerWidget()
+    assert widget.log_label.text() == HINT_NO_LOG
+    widget.set_log(df, "Filter: contains O_Accepted.")
+    assert widget.log_label.text() == "Log aktif: 3 case, 7 event. Filter: contains O_Accepted."
+    widget.set_log(df)
+    assert widget.log_label.text() == "Log aktif: 3 case, 7 event."
+    widget.clear()
+    assert widget.log_label.text() == HINT_NO_LOG
+
+
+def test_filtered_log_lists_matching_cases_with_whole_traces(app, synthetic_df) -> None:
+    from src.filter_engine import apply_filter
+
+    result = apply_filter(synthetic_df, {"type": "contains", "activity": "Review"})
+    widget = CaseExplorerWidget()
+    widget.set_log(result["filtered_df"])
+    assert listed(widget) == sorted(result["case_ids"])
+    full_counts = synthetic_df[COL_CASE_ID].value_counts()
+    shown = widget.case_table.model().dataframe.set_index(COL_CASE_ID)["jumlah_event"]
+    assert all(shown[cid] == full_counts[cid] for cid in result["case_ids"])
+    widget.open_case(result["case_ids"][0])
+    assert len(trace(widget)) == full_counts[result["case_ids"][0]]
+
+
+def test_chained_filters_and_reset(app, synthetic_df) -> None:
+    from src.filter_engine import apply_filter
+
+    first = apply_filter(synthetic_df, {"type": "contains", "activity": "Review"})
+    second = apply_filter(first["filtered_df"], {"type": "ends_with", "activity": "Review"})
+    widget = CaseExplorerWidget()
+    widget.set_log(second["filtered_df"])
+    assert listed(widget) == sorted(second["case_ids"])
+    assert set(listed(widget)) <= set(first["case_ids"])
+    widget.set_log(synthetic_df)  # reset filter
+    assert len(listed(widget)) == synthetic_df[COL_CASE_ID].nunique()
+
+
+def test_empty_filter_result_is_valid(app, synthetic_df) -> None:
+    widget = CaseExplorerWidget()
+    widget.set_log(synthetic_df.iloc[0:0], "Filter: tidak ada case yang lolos.")
+    assert listed(widget) == []
+    assert widget.count_label.text() == "0 case"
+    assert widget.log_label.text().startswith("Log aktif: 0 case, 0 event.")
+    widget.open_case("C01")
+    assert widget.trace_label.text() == "Case C01 tidak ditemukan pada log aktif."
+
+
+@pytest.fixture
+def sepsis_like(df) -> pd.DataFrame:
+    """Tanpa org:resource, dengan org:group dan atribut yang hanya terisi di satu event."""
+    frame = df.drop(columns=[COL_RESOURCE])
+    frame["org:group"] = ["A", "B", "C", "A", "B", "C", "A"]
+    frame["Age"] = [None, None, 85, None, None, None, None]
+    frame["kosong"] = None
+    frame["_orig_pos"] = range(len(frame))
+    return frame
+
+
+def test_other_attributes_are_hidden_by_default(app, sepsis_like) -> None:
+    widget = CaseExplorerWidget()
+    widget.set_log(sepsis_like)
+    widget.open_case("C1")
+    assert list(trace(widget).columns) == ["no", COL_TIMESTAMP, COL_ACTIVITY, COL_LIFECYCLE]
+    assert "org:resource" in widget.trace_label.text()
+
+
+def test_other_attributes_toggle_refreshes_open_trace(app, sepsis_like) -> None:
+    widget = CaseExplorerWidget()
+    widget.set_log(sepsis_like)
+    widget.open_case("C1")
+    widget.all_attributes_check.setChecked(True)
+    columns = list(trace(widget).columns)
+    assert columns[:4] == ["no", COL_TIMESTAMP, COL_ACTIVITY, COL_LIFECYCLE]
+    assert {"org:group", "Age"} <= set(columns)
+    assert "kosong" not in columns and "_orig_pos" not in columns and COL_CASE_ID not in columns
+    widget.open_case("C2")  # Age tidak terisi di C2
+    assert "Age" not in trace(widget).columns
+    widget.all_attributes_check.setChecked(False)
+    assert "org:group" not in trace(widget).columns
+
+
+def test_toggle_without_open_case_does_nothing(explorer) -> None:
+    explorer.all_attributes_check.setChecked(True)
+    assert explorer.trace_label.text() == HINT_SELECT
+    assert trace(explorer).empty
