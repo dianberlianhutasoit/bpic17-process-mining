@@ -566,3 +566,86 @@ def test_real_bpic17_dataset_full_validation() -> None:
     assert summary["unique_activities"] == 26
     assert summary["mean_cycle_time_days"] == pytest.approx(21.8996, abs=1e-3)
 
+
+class TestStage2GeneralPurposeLoader:
+    """Stage 2 audit tests: non-mutation, per-case chronological tie-breaking, and Sepsis."""
+
+    def test_validate_event_log_does_not_mutate_input_dataframe(self) -> None:
+        raw_df = pd.DataFrame(
+            [
+                {
+                    COL_CASE_ID: "Case_A",
+                    COL_ACTIVITY: "Step_2",
+                    COL_TIMESTAMP: "2025-05-01T12:00:00+02:00",
+                },
+                {
+                    COL_CASE_ID: "Case_A",
+                    COL_ACTIVITY: "Step_1",
+                    COL_TIMESTAMP: "2025-05-01T10:00:00+02:00",
+                },
+            ]
+        )
+        snapshot = raw_df.copy(deep=True)
+        validated, _, _ = validate_event_log(raw_df, sort_events=True)
+        pd.testing.assert_frame_equal(raw_df, snapshot)
+        assert validated[COL_ACTIVITY].tolist() == ["Step_1", "Step_2"]
+
+    def test_load_xes_sorts_within_case_and_preserves_ties(self, tmp_path: Path) -> None:
+        xes_path = _write_synthetic_xes(
+            tmp_path / "unordered.xes",
+            [
+                (
+                    "K1",
+                    [
+                        {
+                            COL_ACTIVITY: "Late_Event",
+                            COL_TIMESTAMP: "2025-01-02T10:00:00.000+00:00",
+                        },
+                        {
+                            COL_ACTIVITY: "Tie_First",
+                            COL_TIMESTAMP: "2025-01-01T10:00:00.000+00:00",
+                        },
+                        {
+                            COL_ACTIVITY: "Tie_Second",
+                            COL_TIMESTAMP: "2025-01-01T10:00:00.000+00:00",
+                        },
+                    ],
+                )
+            ],
+        )
+        loaded = load_xes(xes_path)
+        assert loaded.dataframe[COL_ACTIVITY].tolist() == [
+            "Tie_First",
+            "Tie_Second",
+            "Late_Event",
+        ]
+
+    def test_load_shared_stage2_synthetic_fixture(self, synthetic_xes_path: Path) -> None:
+        loaded = load_xes(synthetic_xes_path)
+        assert loaded.total_cases == 14
+        assert loaded.total_events == 38
+        assert loaded.has_lifecycle is True
+        assert loaded.has_resource is True
+        assert loaded.attributes["unique_resources"] == 4
+        assert loaded.attributes["missing_resource_events"] == 3
+
+    def test_real_sepsis_dataset_if_present(self) -> None:
+        candidates = [
+            Path("data/Sepsis Cases - Event Log.xes.gz"),
+            Path("data/Sepsis Cases - Event Log.xes"),
+        ]
+        sepsis_path = next((p for p in candidates if p.exists()), None)
+        if sepsis_path is None:
+            pytest.skip("Sepsis XES dataset not present in data/ directory.")
+
+        loaded = load_xes(sepsis_path)
+        assert loaded.total_cases == 1050
+        assert loaded.total_events == 15214
+        assert loaded.has_lifecycle is True
+        assert loaded.has_resource is False
+        assert loaded.status == "loaded_with_warnings"
+        assert any(COL_RESOURCE in w for w in loaded.warnings)
+        # Warnings must be general-purpose (not tied to BPIC17 exercise numbers)
+        assert all("11.15" not in w and "11.18" not in w for w in loaded.warnings)
+
+

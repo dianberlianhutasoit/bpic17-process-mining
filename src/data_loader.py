@@ -1,10 +1,11 @@
-"""F01 — XES Event Log Importer & Validator using PM4Py.
+"""F01 / F08 — General-Purpose XES Event Log Importer & Validator using PM4Py.
 
 Loads user-selected `.xes` / `.xes.gz` event logs via PM4Py, validates
-mandatory XES attributes, detects key optional attributes (`lifecycle:transition`
-and `org:resource`), and packages the active DataFrame so downstream analysis
-modules (`overview`, `analysis_117`, `advanced_analysis`, `case_explorer`) can
-consume it without re-reading the file.
+mandatory XES attributes (`case:concept:name`, `concept:name`, `time:timestamp`),
+detects optional attributes (`lifecycle:transition` and `org:resource`), sorts
+events deterministically per case by timestamp with original row order as
+tie-breaker, and packages the active DataFrame for downstream modules without
+re-reading the file.
 """
 
 from __future__ import annotations
@@ -284,7 +285,7 @@ def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
             if missing_lifecycle_events == len(df):
                 warnings.append(
                     f"Kolom '{COL_LIFECYCLE}' tersedia tetapi seluruh nilainya kosong. "
-                    "Analisis Exercise 11.15 dan 11.18 memerlukan status lifecycle 'complete'."
+                    "Fitur filter atau analisis berbasis status lifecycle tidak tersedia."
                 )
             elif missing_lifecycle_events > 0:
                 warnings.append(
@@ -293,7 +294,7 @@ def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
     else:
         warnings.append(
             f"Atribut opsional '{COL_LIFECYCLE}' tidak ditemukan. "
-            "Analisis Exercise 11.15 dan 11.18 memerlukan atribut ini."
+            "Fitur filter atau analisis berbasis status lifecycle tidak tersedia."
         )
 
     unique_resources = 0
@@ -313,12 +314,12 @@ def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
             elif missing_resource_events > 0:
                 warnings.append(
                     f"Terdapat {missing_resource_events:,} event dengan '{COL_RESOURCE}' "
-                    "kosong/tidak teridentifikasi (akan dikecualikan pada Exercise 11.18)."
+                    "kosong/tidak teridentifikasi (dikecualikan dari statistik dan filter resource)."
                 )
     else:
         warnings.append(
             f"Atribut opsional '{COL_RESOURCE}' tidak ditemukan. "
-            "Analisis Exercise 11.18 memerlukan atribut ini."
+            "Statistik resource dan filter berbasis resource tidak tersedia."
         )
 
     attributes_info: dict[str, Any] = {
@@ -338,11 +339,35 @@ def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
     return attributes_info, warnings
 
 
+def _sort_events_per_case(df: pd.DataFrame, ts_parsed: pd.Series) -> pd.DataFrame:
+    """Sort events chronologically within each case, keeping original order on ties."""
+    if len(df) <= 1:
+        return df.reset_index(drop=True)
+
+    case_codes, _ = pd.factorize(df[COL_CASE_ID].astype(str), sort=False)
+    order_frame = pd.DataFrame(
+        {
+            "_case_order": case_codes,
+            "_ts_parsed": ts_parsed,
+            "_orig_pos": range(len(df)),
+        },
+        index=df.index,
+    )
+    sorted_idx = order_frame.sort_values(
+        by=["_case_order", "_ts_parsed", "_orig_pos"],
+        kind="mergesort",
+    ).index
+    if sorted_idx.equals(df.index):
+        return df.reset_index(drop=True)
+    return df.loc[sorted_idx].reset_index(drop=True)
+
+
 def validate_event_log(
     log: Any,
     *,
     allow_empty: bool = False,
     normalize_timestamps: bool = True,
+    sort_events: bool = False,
     copy: bool = True,
 ) -> tuple[pd.DataFrame, dict[str, Any], list[str]]:
     """Validate an event log DataFrame or PM4Py EventLog.
@@ -355,9 +380,13 @@ def validate_event_log(
         If False, raises ``EventLogValidationError`` when the log has zero events.
         If True, returns an empty DataFrame with a warning.
     normalize_timestamps : bool, default True
-        Convert ``time:timestamp`` column to timezone-aware UTC datetime64.
+        Convert ``time:timestamp`` column to timezone-aware UTC datetime64 and
+        normalize ``case:concept:name`` / ``concept:name`` strings.
+    sort_events : bool, default False
+        Sort events chronologically within each case using original row order as
+        deterministic tie-breaker.
     copy : bool, default True
-        Work on a defensive copy of the input DataFrame.
+        Work on a defensive copy of the input DataFrame (never mutates caller log).
 
     Returns
     -------
@@ -424,7 +453,12 @@ def validate_event_log(
         )
 
     if normalize_timestamps:
+        df[COL_CASE_ID] = df[COL_CASE_ID].astype(str).str.strip()
+        df[COL_ACTIVITY] = df[COL_ACTIVITY].astype(str).str.strip()
         df[COL_TIMESTAMP] = parsed_ts
+
+    if sort_events:
+        df = _sort_events_per_case(df, parsed_ts)
 
     # 4. Inspect all attributes and optional key columns
     attributes_info, warnings = _inspect_attributes(df)
@@ -555,6 +589,7 @@ def load_xes(
         raw_df,
         allow_empty=allow_empty,
         normalize_timestamps=True,
+        sort_events=True,
         copy=False,
     )
 

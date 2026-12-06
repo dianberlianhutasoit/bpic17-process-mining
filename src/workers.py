@@ -1,4 +1,9 @@
-"""Worker thread agar impor XES dan analisis tidak membekukan GUI."""
+"""Worker thread agar impor, filter, discovery, evaluasi, dan render tidak membekukan GUI.
+
+Worker Tahap 1 (LoadWorker, AnalysisWorker) dipertahankan untuk regresi.
+Worker Tahap 2 membawa ``revision_id``: MainWindow membuang hasil bila
+revisinya sudah berbeda dari revisi aplikasi saat ini (kontrak aturan 6).
+"""
 
 from __future__ import annotations
 
@@ -66,3 +71,57 @@ class AnalysisWorker(QThread):
             self.succeeded.emit(self._key, result)
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(self._key, _format_error(exc))
+
+
+class TaskWorker(QThread):
+    """Worker generik Tahap 2: jalankan ``func()`` lalu kirim hasil bersama revisinya.
+
+    ``kind`` adalah label tugas ("filter", "statistics", "discovery",
+    "evaluation", "render") yang dipakai MainWindow untuk memilih penanganan.
+    """
+
+    succeeded = Signal(str, int, object)  # (kind, revision_id, hasil)
+    failed = Signal(str, int, str)  # (kind, revision_id, pesan error)
+
+    def __init__(
+        self,
+        kind: str,
+        revision_id: int,
+        func: Callable[[], Any],
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.kind = kind
+        self.revision_id = revision_id
+        self._func = func
+
+    def run(self) -> None:
+        try:
+            result = self._func()
+        except Exception as exc:  # noqa: BLE001 - semua error dilaporkan ke GUI
+            self.failed.emit(self.kind, self.revision_id, _format_error(exc))
+            return
+        self.succeeded.emit(self.kind, self.revision_id, result)
+
+
+class ImportWorker(QThread):
+    """Impor XES tanpa overview Tahap 1 (statistik dihitung terpisah oleh TaskWorker)."""
+
+    progress = Signal(str, int)
+    succeeded = Signal(object)  # LoadedEventLog
+    failed = Signal(str)
+
+    def __init__(self, path: str, parent=None) -> None:
+        super().__init__(parent)
+        self._path = path
+
+    def _on_load_progress(self, message: str, percent: int) -> None:
+        self.progress.emit(message, int(percent))
+
+    def run(self) -> None:
+        try:
+            loaded = load_xes(self._path, progress_callback=self._on_load_progress)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(_format_error(exc))
+            return
+        self.succeeded.emit(loaded)

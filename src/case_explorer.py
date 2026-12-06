@@ -1,15 +1,16 @@
-"""F07 - Case Explorer: daftar case hasil analisis, pencarian, dan trace lengkap.
+"""Case Explorer: daftar case pada log aktif, pencarian, dan trace lengkap.
 
-Kontrak dengan main_window.py:
+Kontrak:
 
     CaseExplorerWidget(QWidget)
-        set_log(df)                  DataFrame log aktif
-        clear()                      bersihkan semua saat file baru dimuat
-        show_cases(title, case_ids)  tampilkan daftar case hasil analisis
-        remove_cases(title)          hapus satu daftar (reset per panel)
-        open_case(case_id)           buka trace satu case
+        set_log(df, description=None)  DataFrame log aktif (hasil filter bila ada)
+        clear()                        bersihkan semua saat file baru dimuat
+        show_cases(title, case_ids)    tampilkan daftar case hasil analisis
+        remove_cases(title)            hapus satu daftar (reset per panel)
+        open_case(case_id)             buka trace satu case
 
-Widget ini hanya menampilkan data. Penyaringan case dilakukan modul analisis.
+Widget ini hanya menampilkan data. Penyaringan case dilakukan filter engine;
+log yang diberikan ke ``set_log`` sudah berisi trace utuh dari case yang lolos.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QHeaderView,
@@ -42,8 +44,31 @@ from src.table_model import make_table, show_dataframe
 ALL_CASES = "Semua case"
 TRACE_COLUMNS = (COL_TIMESTAMP, COL_ACTIVITY, COL_LIFECYCLE, COL_RESOURCE)
 OPTIONAL_COLUMNS = (COL_LIFECYCLE, COL_RESOURCE)
+CASE_COLUMNS = (COL_CASE_ID, "jumlah_event", "mulai", "selesai", "durasi_hari")
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 HINT_NO_LOG = "Belum ada log aktif. Impor file XES terlebih dahulu."
 HINT_SELECT = "Pilih case di daftar sebelah kiri untuk melihat trace-nya."
+
+
+def _case_table(df: pd.DataFrame, codes: np.ndarray, case_ids: pd.Index) -> pd.DataFrame:
+    """Jumlah event, waktu mulai/selesai (UTC), dan durasi per case dari trace utuh."""
+    timestamps = pd.to_datetime(df[COL_TIMESTAMP], utc=True).reset_index(drop=True)
+    grouped = timestamps.groupby(codes)
+    positions = pd.RangeIndex(len(case_ids))
+    first = grouped.min().reindex(positions)
+    last = grouped.max().reindex(positions)
+    # Teks waktu dibuat sekali di sini agar pencarian tidak memformat ulang setiap ketikan.
+    table = pd.DataFrame(
+        {
+            "jumlah_event": np.bincount(codes, minlength=len(case_ids)),
+            "mulai": first.dt.strftime(TIME_FORMAT),
+            "selesai": last.dt.strftime(TIME_FORMAT),
+            "durasi_hari": (last - first).dt.total_seconds() / 86400.0,
+        },
+        index=positions,
+    )
+    table.index = pd.Index([str(cid) for cid in case_ids], name=COL_CASE_ID)
+    return table
 
 
 class CaseExplorerWidget(QWidget):
@@ -52,13 +77,23 @@ class CaseExplorerWidget(QWidget):
         self._df: pd.DataFrame | None = None
         self._row_order = np.empty(0, dtype=np.intp)
         self._case_bounds: dict[str, tuple[int, int]] = {}
+        self._case_info = pd.DataFrame(columns=CASE_COLUMNS[1:])
         self._sources: dict[str, list[str]] = {}
+        self._current_case: str | None = None
 
+        self.log_label = QLabel()
+        self.log_label.setWordWrap(True)
         self.source_combo = QComboBox()
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Cari Case ID, contoh: Application_100")
+        self.search_edit.setPlaceholderText("Cari Case ID")
         self.search_edit.setClearButtonEnabled(True)
         self.count_label = QLabel()
+        self.all_attributes_check = QCheckBox("Tampilkan atribut lain")
+        self.all_attributes_check.setToolTip(
+            "Tambahkan semua atribut event lain yang terisi pada trace ini, "
+            "misalnya org:group atau nilai lab."
+        )
+        self.all_attributes_check.toggled.connect(self._refresh_trace)
         self.case_table = make_table()
         self.trace_label = QLabel()
         self.trace_label.setWordWrap(True)
@@ -81,25 +116,33 @@ class CaseExplorerWidget(QWidget):
         top.addWidget(self.search_edit, 2)
         top.addWidget(self.count_label)
 
+        trace_top = QHBoxLayout()
+        trace_top.addWidget(self.trace_label, 1)
+        trace_top.addWidget(self.all_attributes_check)
+
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(self.trace_label)
+        right_layout.addLayout(trace_top)
         right_layout.addWidget(self.trace_table, 1)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.case_table)
         splitter.addWidget(right)
-        splitter.setSizes([340, 900])
+        splitter.setSizes([520, 760])
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("<h2>Case Explorer</h2>"))
+        layout.addWidget(self.log_label)
         layout.addLayout(top)
         layout.addWidget(splitter, 1)
 
     # ------------------------------------------------------------ kontrak publik
-    def set_log(self, df: pd.DataFrame) -> None:
-        """Pasang log aktif; daftar hasil dan trace dari log lama dibuang."""
+    def set_log(self, df: pd.DataFrame, description: str | None = None) -> None:
+        """Pasang log aktif; daftar hasil dan trace dari log lama dibuang.
+
+        ``description`` menjelaskan asal log, misalnya filter yang sedang aktif.
+        """
         self._df = df
         # Indeks posisi baris per case supaya membuka trace tidak memindai seluruh log.
         codes, case_ids = pd.factorize(df[COL_CASE_ID].astype(str))
@@ -110,6 +153,9 @@ class CaseExplorerWidget(QWidget):
             str(cid): (int(start), int(end))
             for cid, start, end in zip(case_ids, starts, ends)
         }
+        self._case_info = _case_table(df, codes, case_ids)
+        summary = f"Log aktif: {len(case_ids):,} case, {len(df):,} event."
+        self.log_label.setText(f"{summary} {description}" if description else summary)
         self._sources = {ALL_CASES: sorted(self._case_bounds)}
         self._clear_trace(HINT_SELECT)
         self._select_source(ALL_CASES)
@@ -119,7 +165,9 @@ class CaseExplorerWidget(QWidget):
         self._df = None
         self._row_order = np.empty(0, dtype=np.intp)
         self._case_bounds = {}
+        self._case_info = pd.DataFrame(columns=CASE_COLUMNS[1:])
         self._sources = {}
+        self.log_label.setText(HINT_NO_LOG)
         self._clear_trace(HINT_NO_LOG)
         self._select_source(None)
 
@@ -153,7 +201,9 @@ class CaseExplorerWidget(QWidget):
         active = self.source_combo.currentText()
         if case_id not in self._sources.get(active, []):
             active = ALL_CASES
-        self._select_source(active)
+        # Daftar hanya dimuat ulang bila sumber berganti atau pencarian menyembunyikan case.
+        if active != self.source_combo.currentText() or self.search_edit.text():
+            self._select_source(active)
         self._select_row(case_id)
         self._show_trace(case_id)
 
@@ -177,21 +227,16 @@ class CaseExplorerWidget(QWidget):
         all_ids = self._sources.get(self.source_combo.currentText(), [])
         query = self.search_edit.text().strip().lower()
         ids = [cid for cid in all_ids if query in cid.lower()] if query else all_ids
-        self.case_table.model().set_dataframe(
-            pd.DataFrame(
-                {COL_CASE_ID: ids, "jumlah_event": [self._event_count(cid) for cid in ids]}
-            )
-        )
+        listing = self._case_info.reindex(ids).rename_axis(COL_CASE_ID).reset_index()
+        listing["jumlah_event"] = listing["jumlah_event"].fillna(0).astype(int)
+        self.case_table.model().set_dataframe(listing[list(CASE_COLUMNS)])
         header = self.case_table.horizontalHeader()
         header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.count_label.setText(
             f"{len(ids):,} dari {len(all_ids):,} case" if query else f"{len(ids):,} case"
         )
-
-    def _event_count(self, case_id: str) -> int:
-        start, end = self._case_bounds.get(case_id, (0, 0))
-        return end - start
 
     def _select_row(self, case_id: str) -> None:
         row = self.case_table.model().dataframe[COL_CASE_ID].tolist().index(case_id)
@@ -206,8 +251,27 @@ class CaseExplorerWidget(QWidget):
 
     # -------------------------------------------------------------------- trace
     def _clear_trace(self, message: str) -> None:
+        self._current_case = None
         self.trace_label.setText(message)
         show_dataframe(self.trace_table, pd.DataFrame())
+
+    def _refresh_trace(self, *_args) -> None:
+        if self._current_case is not None:
+            self._show_trace(self._current_case)
+
+    def _trace_columns(self, trace: pd.DataFrame) -> list[str]:
+        columns = [col for col in TRACE_COLUMNS if col in trace.columns]
+        if self.all_attributes_check.isChecked():
+            # Atribut lain yang terisi pada trace ini; kolom internal (awalan "_") dilewati.
+            columns += [
+                col
+                for col in trace.columns
+                if col not in columns
+                and col != COL_CASE_ID
+                and not str(col).startswith("_")
+                and trace[col].notna().any()
+            ]
+        return columns
 
     def _show_trace(self, case_id: str) -> None:
         if self._df is None or case_id not in self._case_bounds:
@@ -218,9 +282,9 @@ class CaseExplorerWidget(QWidget):
         # Aturan urutan sama dengan modul analisis: timestamp, lalu urutan asli XES.
         timestamps = pd.to_datetime(trace[COL_TIMESTAMP], utc=True)
         order = np.argsort(timestamps.to_numpy(), kind="stable")
-        columns = [col for col in TRACE_COLUMNS if col in trace.columns]
-        view = trace.iloc[order][columns].reset_index(drop=True)
+        view = trace.iloc[order][self._trace_columns(trace)].reset_index(drop=True)
         view.insert(0, "no", range(1, len(view) + 1))
+        self._current_case = case_id
 
         text = (
             f"Trace {case_id}: {len(view):,} event, diurutkan menurut waktu (UTC); "

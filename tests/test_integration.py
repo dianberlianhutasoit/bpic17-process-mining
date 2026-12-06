@@ -1,4 +1,4 @@
-"""Uji alur end-to-end lewat GUI: impor XES -> overview -> analisis -> case -> ekspor.
+﻿"""Uji alur end-to-end lewat GUI: impor XES -> overview -> analisis -> case -> ekspor.
 
 Log sintetis ditulis sebagai file XES sungguhan lalu dimuat lewat MainWindow,
 sehingga loader, worker, panel, Case Explorer, dan exporter ikut teruji.
@@ -21,9 +21,9 @@ import pandas as pd
 import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-import src.main_window as main_window
+import src.stage1_window as main_window
 from src.constants import COL_ACTIVITY, COL_CASE_ID, COL_TIMESTAMP
-from src.main_window import ANALYSIS_ORDER, MainWindow
+from src.stage1_window import ANALYSIS_ORDER, MainWindow
 
 FRAUD = "W_Assess potential fraud"
 
@@ -533,3 +533,4 @@ def test_failed_analysis_is_listed_once(window, tmp_path, import_file, monkeypat
     gate.set()
     wait_idle(window)
     assert window.status_label.text().count("11.15") == 1
+

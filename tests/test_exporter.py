@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -16,7 +17,20 @@ from src.constants import (
     COL_RESOURCE,
     COL_TIMESTAMP,
 )
-from src.exporter import SUMMARY_COLUMNS, export_case_list_csv, export_summary_csv
+from src.exporter import (
+    FILTER_SUMMARY_COLUMNS,
+    NO_FILTER,
+    STATISTICS_COLUMNS,
+    SUMMARY_COLUMNS,
+    describe_filter,
+    describe_filters,
+    export_case_list_csv,
+    export_filter_result_csv,
+    export_statistics_csv,
+    export_summary_csv,
+)
+from src.filter_engine import apply_filter
+from src.overview import compute_overview
 
 FRAUD = "W_Assess potential fraud"
 COLUMNS = [COL_CASE_ID, COL_ACTIVITY, COL_TIMESTAMP, COL_LIFECYCLE, COL_RESOURCE]
@@ -213,3 +227,217 @@ def test_locked_file_gives_readable_message(results, tmp_path, monkeypatch) -> N
     monkeypatch.setattr(pd.DataFrame, "to_csv", locked)
     with pytest.raises(PermissionError, match="Tutup file"):
         export_summary_csv(results, str(tmp_path / "x.csv"))
+
+
+# ============================================================ Tahap 2 (general purpose)
+CONTAINS_REVIEW = {"type": "contains", "activity": "Review"}
+REPEATED_REVIEW = {"type": "repeated", "activity": "Review", "min_count": 2, "lifecycle": "complete"}
+CHAIN = [CONTAINS_REVIEW, REPEATED_REVIEW]
+CHAIN_NAME = "contains 'Review' AND repeated 'Review' >= 2x (lifecycle complete)"
+
+
+@pytest.fixture
+def chained(synthetic_df) -> dict:
+    """contains Review (C01,C02,C05,C06,C07) lalu Review >= 2x (C05,C06,C07)."""
+    first = apply_filter(synthetic_df, CONTAINS_REVIEW, original_case_count=14)
+    return apply_filter(first["filtered_df"], REPEATED_REVIEW, original_case_count=14)
+
+
+def _text(path: str | Path) -> str:
+    return Path(path).read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        (CONTAINS_REVIEW, "contains 'Review'"),
+        ({"type": "ends_with", "activity": "Close"}, "ends with 'Close'"),
+        (REPEATED_REVIEW, "repeated 'Review' >= 2x (lifecycle complete)"),
+        (
+            {"type": "same_resource", "activity": "Audit", "min_count": 3, "lifecycle": None},
+            "same_resource 'Audit' >= 3x oleh resource yang sama (semua lifecycle)",
+        ),
+        (
+            {"type": "eventually", "activity": "A", "second_activity": "B"},
+            "eventually 'A' -> 'B'",
+        ),
+    ],
+)
+def test_describe_filter(spec, expected) -> None:
+    assert describe_filter(spec) == expected
+
+
+def test_describe_filters_chain_and_no_filter() -> None:
+    assert describe_filters(CHAIN) == CHAIN_NAME
+    assert describe_filters([]) == NO_FILTER
+
+
+# ------------------------------------------------------------- statistik log aktif
+def test_statistics_export_of_original_log(synthetic_df, tmp_path) -> None:
+    written = export_statistics_csv(
+        compute_overview(synthetic_df), tmp_path / "stat.csv", dataset="Sintetis"
+    )
+    assert [Path(p).name for p in written] == [
+        "stat.csv", "stat_aktivitas.csv", "stat_resource.csv", "stat_per_case.csv",
+    ]
+    metrics, activities, _resources, per_case = (_read(p) for p in written)
+    assert list(metrics.columns) == STATISTICS_COLUMNS
+    for frame in (metrics, activities, per_case):
+        assert (frame["dataset"] == "Sintetis").all()
+        assert (frame["filter"] == NO_FILTER).all()
+    values = metrics.set_index("metrik")
+    assert values.loc["Jumlah case", "nilai"] == "14"
+    assert values.loc["Jumlah event", "nilai"] == "38"
+    assert values.loc["Mean cycle time", "satuan"] == "hari"
+    assert len(activities) == synthetic_df["concept:name"].nunique()
+    assert sorted(per_case["case:concept:name"]) == [f"C{i:02d}" for i in range(1, 15)]
+
+
+def test_statistics_export_of_filtered_log_names_the_filter(chained, tmp_path) -> None:
+    stats = compute_overview(chained["filtered_df"])
+    written = export_statistics_csv(stats, tmp_path / "s.csv", dataset="Sintetis", filters=CHAIN)
+    metrics = _read(written[0])
+    assert (metrics["filter"] == CHAIN_NAME).all()
+    assert metrics.set_index("metrik").loc["Jumlah case", "nilai"] == "3"
+    assert sorted(_read(written[3])["case:concept:name"]) == ["C05", "C06", "C07"]
+
+
+def test_statistics_decimals_are_consistent(synthetic_df, tmp_path) -> None:
+    written = export_statistics_csv(compute_overview(synthetic_df), tmp_path / "s.csv", dataset="X")
+    metric_lines = [line for line in _text(written[0]).splitlines() if ",hari" in line]
+    assert len(metric_lines) == 5  # mean, median, min, max, std
+    for line in metric_lines:
+        assert re.search(r",\d+\.\d{4},hari$", line), line
+    cycle_times = [row.split(",")[6] for row in _text(written[3]).splitlines()[1:]]
+    assert all(re.fullmatch(r"\d+\.\d{4}", value) for value in cycle_times)
+
+
+def test_statistics_accepts_build_statistics_shape(tmp_path) -> None:
+    stats = {
+        "summary": {"total_cases": 2, "mean_cycle_time_days": 1.5, "unique_resources": None},
+        "activities": pd.DataFrame({"concept:name": ["A"], "event_count": [3]}),
+        "resources": pd.DataFrame({"org:resource": ["R1", "R2"], "event_count": [2, 1]}),
+        "per_case": pd.DataFrame({"case:concept:name": ["K1", "K2"], "cycle_time_days": [1.0, 2.0]}),
+    }
+    written = export_statistics_csv(stats, tmp_path / "s.csv", dataset="X")
+    assert _text(written[0]).splitlines()[1:] == [
+        "X,Tanpa filter (log asli),Jumlah case,2,case",
+        "X,Tanpa filter (log asli),Resource unik,,resource",  # log tanpa resource
+        "X,Tanpa filter (log asli),Mean cycle time,1.5000,hari",
+    ]
+    assert _read(written[2])["org:resource"].tolist() == ["R1", "R2"]
+
+
+def test_statistics_without_resource_column(synthetic_df, tmp_path) -> None:
+    stats = compute_overview(synthetic_df.drop(columns=["org:resource"]))
+    written = export_statistics_csv(stats, tmp_path / "s.csv", dataset="X")
+    assert _read(written[0]).set_index("metrik").loc["Jumlah case", "nilai"] == "14"
+    assert list(_read(written[2]).columns) == ["dataset", "filter"]
+
+
+# ------------------------------------------------------------------- hasil filter
+def test_filter_export_writes_summary_cases_evidence_and_events(chained, tmp_path) -> None:
+    written = export_filter_result_csv(chained, tmp_path / "f.csv", dataset="Sintetis", filters=CHAIN)
+    assert [Path(p).name for p in written] == [
+        "f.csv", "f_case.csv", "f_evidence.csv", "f_event.csv",
+    ]
+    summary, cases, evidence, events = (_read(p) for p in written)
+    assert list(summary.columns) == FILTER_SUMMARY_COLUMNS
+    row = summary.iloc[0]
+    assert row["dataset"] == "Sintetis" and row["filter"] == CHAIN_NAME
+    assert (row["case_input"], row["case_lolos"], row["event_lolos"]) == (5, 3, 9)
+    assert row["denominator_case"] == 14
+    assert row["aturan_denominator"] == "matching_cases / original_case_count"
+    assert row["persentase"] == pytest.approx(21.4286)
+    assert row["persentase_dari_input"] == pytest.approx(60.0)
+    assert row["satuan_durasi"] == "hari"
+    assert cases["case:concept:name"].tolist() == chained["case_ids"]
+    assert len(evidence) == len(chained["evidence"])
+    assert list(evidence.columns[2:7]) == ["case:concept:name", "time:timestamp", "concept:name", "lifecycle:transition", "org:resource"]
+    assert len(events) == len(chained["filtered_df"])
+    for frame in (cases, evidence, events):
+        assert (frame["filter"] == CHAIN_NAME).all()
+
+
+def test_filter_export_decimals_are_consistent(chained, tmp_path) -> None:
+    written = export_filter_result_csv(chained, tmp_path / "f.csv", dataset="X", filters=CHAIN)
+    line = _text(written[0]).splitlines()[1]
+    assert ",21.4286,60.0000,2.0000,hari," in line
+
+
+def test_filter_name_falls_back_to_metadata(synthetic_df, tmp_path) -> None:
+    result = apply_filter(synthetic_df, {"type": "eventually", "activity": "A", "second_activity": "B"})
+    written = export_filter_result_csv(result, tmp_path / "f.csv", dataset="X")
+    row = _read(written[0]).iloc[0]
+    assert row["filter"] == "eventually 'A' -> 'B'"
+    assert row["denominator_case"] == 14
+    assert row["aturan_denominator"] == "matching_cases / input_cases"
+
+
+def test_filter_export_drops_internal_columns_and_keeps_raw_attributes(synthetic_df, tmp_path) -> None:
+    synthetic_df["Age"] = 85.0
+    synthetic_df["_orig_pos"] = range(len(synthetic_df))
+    result = apply_filter(synthetic_df, CONTAINS_REVIEW)
+    written = export_filter_result_csv(result, tmp_path / "f.csv", dataset="X")
+    header, first = _text(written[3]).splitlines()[:2]
+    assert "_orig_pos" not in header
+    assert first.endswith(",85.0")  # atribut event tidak dipaksa 4 desimal
+    assert "_orig_pos" not in _text(written[2]).splitlines()[0]
+
+
+def test_empty_filter_result_still_writes_headers(synthetic_df, tmp_path) -> None:
+    result = apply_filter(synthetic_df, {"type": "ends_with", "activity": "Submit"})
+    assert result["summary"]["matching_cases"] == 0
+    written = export_filter_result_csv(result, tmp_path / "f.csv", dataset="X")
+    row = _read(written[0]).iloc[0]
+    assert row["case_lolos"] == 0 and pd.isna(row["mean_cycle_time_hari"])
+    for file_path in written[1:]:
+        out = _read(file_path)
+        assert out.empty
+        assert {"dataset", "filter", COL_CASE_ID} <= set(out.columns)
+
+
+def test_filter_export_does_not_modify_the_result(chained, tmp_path) -> None:
+    before = {k: chained[k].copy() for k in ("per_case", "evidence", "filtered_df")}
+    export_filter_result_csv(chained, tmp_path / "f.csv", dataset="X", filters=CHAIN)
+    for name, frame in before.items():
+        pd.testing.assert_frame_equal(chained[name], frame)
+
+
+def test_stage2_files_are_utf8_with_bom(chained, tmp_path) -> None:
+    dataset = "Sepsis Cases – Event Log"  # en dash: bukan ASCII
+    stats = compute_overview(chained["filtered_df"])
+    written = export_filter_result_csv(
+        chained, tmp_path / "f.csv", dataset=dataset, filters=CHAIN
+    ) + export_statistics_csv(stats, tmp_path / "s.csv", dataset=dataset)
+    for file_path in written:
+        assert Path(file_path).read_bytes().startswith(b"\xef\xbb\xbf")
+    assert _read(written[0])["dataset"].tolist() == [dataset]
+    assert (_read(written[4])["dataset"] == dataset).all()
+
+
+def test_stage2_locked_file_gives_readable_message(chained, tmp_path, monkeypatch) -> None:
+    def locked(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", locked)
+    with pytest.raises(PermissionError, match="Tutup file"):
+        export_filter_result_csv(chained, tmp_path / "f.csv", dataset="X")
+
+
+def test_filter_events_put_main_columns_first(synthetic_df, tmp_path) -> None:
+    # Urutan kolom XES bisa acak (Sepsis: case id di tengah); file tetap rapi.
+    shuffled = synthetic_df[["org:resource", "concept:name", "case:concept:name", "lifecycle:transition", "time:timestamp"]]
+    shuffled = shuffled.assign(Age=85.0)
+    written = export_filter_result_csv(apply_filter(shuffled, CONTAINS_REVIEW), tmp_path / "f.csv", dataset="X")
+    assert list(_read(written[3]).columns) == [
+        "dataset", "filter", COL_CASE_ID, COL_TIMESTAMP, COL_ACTIVITY, COL_LIFECYCLE, COL_RESOURCE, "Age",
+    ]
+
+
+def test_filter_export_can_skip_event_file(chained, tmp_path) -> None:
+    written = export_filter_result_csv(
+        chained, tmp_path / "f.csv", dataset="X", filters=CHAIN, include_events=False
+    )
+    assert [Path(p).name for p in written] == ["f.csv", "f_case.csv", "f_evidence.csv"]
+    assert not (tmp_path / "f_event.csv").exists()

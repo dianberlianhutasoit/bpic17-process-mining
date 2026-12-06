@@ -1,4 +1,4 @@
-"""Smoke test GUI tanpa layar (offscreen)."""
+﻿"""Smoke test GUI tanpa layar (offscreen)."""
 
 import os
 
@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from src.advanced_analysis import analyze_11_22
 from src.analysis_panel import AnalysisPanel
 from src.case_explorer import CaseExplorerWidget
-from src.main_window import MainWindow, explorer_titles
+from src.stage1_window import MainWindow, explorer_titles
 from src.table_model import DataFrameModel
 
 
