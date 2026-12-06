@@ -129,7 +129,8 @@ class CaseExplorerWidget(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.case_table)
         splitter.addWidget(right)
-        splitter.setSizes([520, 760])
+        # Daftar case butuh ~680 px agar kelima kolom terlihat tanpa digeser.
+        splitter.setSizes([680, 620])
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("<h2>Case Explorer</h2>"))
@@ -231,9 +232,10 @@ class CaseExplorerWidget(QWidget):
         listing["jumlah_event"] = listing["jumlah_event"].fillna(0).astype(int)
         self.case_table.model().set_dataframe(listing[list(CASE_COLUMNS)])
         header = self.case_table.horizontalHeader()
-        header.setStretchLastSection(False)
+        # Semua kolom selebar isinya (judul Case ID tidak terpotong); kolom terakhir
+        # mengisi sisa ruang. Bila panel sempit, tabel bisa digeser horizontal.
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setStretchLastSection(True)
         self.count_label.setText(
             f"{len(ids):,} dari {len(all_ids):,} case" if query else f"{len(ids):,} case"
         )

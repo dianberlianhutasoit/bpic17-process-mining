@@ -226,6 +226,19 @@ def test_zoom_is_limited(viewer) -> None:
 
 
 @needs_dot
+def test_zoom_never_moves_in_the_wrong_direction(viewer) -> None:
+    """Net besar di panel kecil: fit bisa < MIN_ZOOM; tombol tetap searah."""
+    viewer.set_model(build_model())
+    viewer.view.resetTransform()
+    viewer.view.scale(MIN_ZOOM / 4, MIN_ZOOM / 4)
+    tiny = viewer.zoom_factor()
+    viewer.zoom_out()
+    assert viewer.zoom_factor() == pytest.approx(tiny)
+    viewer.zoom_in()
+    assert viewer.zoom_factor() == pytest.approx(tiny * 1.25)
+
+
+@needs_dot
 def test_fit_keeps_whole_net_visible(viewer, app) -> None:
     viewer.resize(320, 260)  # lebih kecil dari gambar pada zoom 100%
     viewer.show()
