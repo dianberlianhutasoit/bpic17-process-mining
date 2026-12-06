@@ -1,60 +1,61 @@
 # Laporan Pengujian Tahap 2
 
-Tanggal audit: 6 Desember 2026 (Asia/Jakarta). Branch audit: `fix/stage2-finalization`, basis `940c036` (PR #9–#15 telah terintegrasi). Lingkungan: Windows, Python 3.13.2, pytest 9.2.0, environment `.venv`, dependency proyek dari `requirements.txt` (PM4Py 2.7.23.13, pandas 3.1.1, PySide6 6.12.0). Executable Graphviz `dot` tidak ditemukan. Dataset lokal: `data/BPI_Challenge_2017.xes` (578.941.403 byte); dataset Sepsis tidak tersedia.
+Audit 6 Desember 2026 memakai Windows, Python 3.13.2 (.venv), pytest 9.2.0, PM4Py 2.7.23.13, pandas 3.1.1 dan PySide6 6.12.0. Kedua dataset XES lokal dipakai tanpa perubahan. Graphviz 16.1.2 (20261121.0218) tersedia di `C:\Program Files\Graphviz\bin` dan ditemukan oleh `shutil.which("dot")` dari Python. Render dan tes yang memanggil subprocess Graphviz menggunakan PATH tersebut.
 
-## Ringkasan hasil
+Suite lengkap setelah perbaikan, dengan `RUN_BPIC17_FULL=1` dan `RUN_STAGE2_FULL=1`, selesai dengan **381 passed, 0 failed, 0 skipped, 0 xfailed** dalam 368,63 detik. Ke-14 warning mencakup deprecation dependensi, parsing timestamp pada test input invalid, dan fallback importer PM4Py.
 
-| Pengujian | Hasil terbaru |
-| --- | --- |
-| Full suite `.venv\Scripts\python.exe -m pytest -v --basetemp=.pytest-tmp` | **332 passed, 48 skipped, 0 failed, 0 errors** setelah perbaikan path test (89,14 detik; 14 warning) |
-| Regresi BPIC17 (`RUN_BPIC17_FULL=1`, `pytest tests/test_stage2_regression.py -k bpic`) | **8 passed, 31 deselected** (144,39 detik; 1 warning). Termasuk overview, enam filter, dan export pada full dataset lokal. |
-| Validasi BPIC17 Tahap 2 langsung pada file lokal | 6 filter independen dan statistik cocok dengan expected; chain, denominator, dan ekspor CSV diperiksa. Detail di bawah. |
-| Uji GUI manual di desktop | Belum dilakukan. Automated Qt tests menggunakan offscreen. |
-| Full Sepsis pada run audit | Tidak dijalankan karena file dataset tidak tersedia lokal. Nilai historis dari eksperimen anggota dirujuk di `stage2_discovery_eval.md`, bukan diklaim sebagai hasil run audit ini. |
+## BPIC 2017
 
-Full suite pertama di sandbox terbatas menghasilkan 133 error setup akibat akses direktori temp Windows dan 6 kegagalan proses soundness akibat `PermissionError` saat spawn proses. Setelah dijalankan dengan izin OS yang diperlukan dan temp path di workspace, seluruh 380 item dikumpulkan dan hasilnya 332 passed / 48 skipped / 0 failed. Ini menunjukkan error awal adalah batasan eksekusi, bukan bukti bug aplikasi.
-
-## Cakupan otomasi dan hasil
-
-Full suite meliputi test legacy Tahap 1 dan test Tahap 2: loader XES, statistik, seluruh filter dan chaining, Case Explorer, discovery, evaluasi, CSV export, GUI smoke/integration, state/revision worker, stale-result prevention, dan regresi data sintetis. Test import invalid, dataset tanpa atribut opsional, empty filter, reset, ganti dataset/model, dan ekspor termasuk di dalam suite.
-
-48 skip mencakup tes opsional yang memang dikondisikan pada aset/lingkungan: Graphviz `dot` untuk rendering/viewer (termasuk `test_set_rendered_uses_worker_output`), Sepsis yang tidak tersedia, serta tes full dataset yang hanya diaktifkan melalui flag. Tidak ada test yang dihapus atau assertion yang dilemahkan.
-
-## Investigasi `test_set_rendered_uses_worker_output`
-
-Test tersebut **di-skip**, bukan abort, karena marker `needs_dot` pada `tests/test_petri_net_viewer.py` mendeteksi Graphviz `dot` tidak tersedia. Kode test memanggil `render_petri_net(model)` untuk membuat SVG sebelum `viewer.set_rendered(...)`; karena itu ia tidak mengisolasi lifecycle Qt/QSvgRenderer/worker secara terpisah tanpa Graphviz. Full suite sekarang tidak menunjukkan abort. Akar masalah abort historis belum dapat dipastikan tanpa reproduksi pada environment yang menyediakan Graphviz dan log crash aslinya. Ini bukan bukti bahwa masalah lifecycle telah diperbaiki.
-
-## BPIC 2017 full dataset
-
-File lokal bernama `BPI_Challenge_2017.xes`. Audit menemukan daftar path pada `tests/test_stage2_regression.py` hanya mengenali nama dengan spasi dan/atau akhiran `.xes.gz`. Path lokal ditambahkan tanpa mengubah assertion; delapan test BPIC lalu dijalankan dan lulus pada full dataset.
-
-Validasi loader otomatis: 31.509 case, 1.202.267 event, 26 aktivitas, 149 resource, mean cycle time 21,8996 hari. Validasi filter dilakukan melalui skrip audit yang memuat file lokal, memanggil `build_statistics` dan `apply_filter` pada `original_df` untuk setiap kondisi, serta memeriksa expected berikut:
-
-| Kondisi | Case | Mean cycle time |
+| Pemeriksaan | Expected | Aktual |
 | --- | ---: | ---: |
-| `contains O_Accepted` | 17.228 | 18,1343 hari |
-| `contains O_Refused` | 3.720 | 16,8775 hari |
-| `ends_with O_Cancelled` | 4.436 | 23,5104 hari |
-| repeated fraud complete >= 2 | 13 | 28,1619 hari (informasi tambahan) |
-| same resource fraud complete >= 2 | 3 | 36,9402 hari (informasi tambahan) |
-| eventually `O_Cancelled` -> `O_Accepted` | 902 (2,8627%) | 21,4004 hari (informasi tambahan) |
+| Case / event | 31.509 / 1.202.267 | 31.509 / 1.202.267 |
+| Mean cycle time (hari) | 21,8996 | 21,8996 |
+| Contains O_Accepted (case, hari) | 17.228 / 18,1343 | 17.228 / 18,1343 |
+| Contains O_Refused (case, hari) | 3.720 / 16,8775 | 3.720 / 16,8775 |
+| Ends with O_Cancelled (case, hari) | 4.436 / 23,5104 | 4.436 / 23,5104 |
+| Repeated fraud complete | 13 | 13 |
+| Same resource fraud complete | 3 | 3 |
+| O_Cancelled eventually O_Accepted | 902 / 2,8627% | 902 / 2,8627% |
 
-Setiap filter independen menerima dataframe asli. Chain tambahan dijalankan dari hasil filter `O_Accepted`; proporsi lolos tetap memakai denominator original 31.509. CSV ringkasan filter `O_Accepted` diekspor, dibaca kembali, dan diverifikasi: 17.228/31.509, 779.168 event, 54,6764%, mean 18,1343 hari. Validasi data dan ekspor lulus; skrip pemeriksa pasca-ekspor awal sempat berakhir dengan `AttributeError` hanya karena fungsi exporter mengembalikan path sebagai string, bukan `Path`. CSV telah diverifikasi ulang secara terpisah.
+Keenam filter independen memakai log asli. Test ekspor memeriksa ringkasan Accepted dengan denominator 31.509 dan persentase 54,6764%.
+
+Run khusus regresi dan statistik dengan kedua dataset penuh selesai dengan **53 passed** dalam 222,44 detik. Fixture regresi BPIC memakai satu impor untuk overview, filter, dan ekspor.
 
 ## Sepsis
 
-Tidak ada `Sepsis Cases - Event Log.xes`/`.xes.gz` di `data/`. Maka metadata 1.050/15.214/16 dan metrik Alpha/Inductive pada laporan discovery sebelumnya tidak dihitung ulang oleh run ini. Test Sepsis yang memerlukan file di-skip karena alasan tersebut. Visualisasi juga memerlukan Graphviz.
+Full log yang sama dan preprocessing yang sama dipakai untuk kedua model. Metadata aktual sama dengan expected, yaitu 1.050 case, 15.214 event, 16 aktivitas, mean cycle time 28,4691 hari. Atribut `org:resource` tidak tersedia.
 
-## Peringatan
+| Pengukuran | Alpha expected | Alpha aktual | Inductive expected | Inductive aktual |
+| --- | --- | --- | --- | --- |
+| Place / transisi / arc | 6 / 16 / 34 | 6 / 16 / 34 | 39 / 50 / 116 | 39 / 50 / 116 |
+| Transisi silent | 0 | 0 | 34 | 34 |
+| Fitness | 0,2659 | 0,2659 | 1,0000 | 1,0000 |
+| Precision | 0,4426 | 0,4426 | 0,2576 | 0,2576 |
+| Generalization | 0,9132 | 0,9132 | 0,9025 | 0,9025 |
+| Simplicity | 0,4783 | 0,4783 | 0,6224 | 0,6224 |
+| Soundness | Not Sound | Not Sound | N/A | N/A (timeout 60 detik) |
 
-Terdapat 14 warning, antara lain deprecation `pm4py.check_soundness`, warning parsing timestamp pada test invalid-input, warning SciPy/NumPy dari dependensi PM4Py, dan fallback importer PM4Py karena `r4pm` opsional tidak terpasang. Tidak ada warning yang menyebabkan test gagal.
+Alpha menggunakan parameter default, discovery 0,052 detik, evaluasi 12,26 detik, initial marking `start` dan final marking `end`, masing-masing satu token. Inductive menggunakan `noise_threshold=0.0`, discovery 0,606 detik, evaluasi 93,67 detik, initial marking `source` dan final marking `sink`, masing-masing satu token. WOFLAN dihentikan setelah 60 detik tanpa hasil. Keempat metrik kualitas tetap tersedia.
 
-## Perintah reproduksi
+Graphviz dan Qt merender kedua model. File PNG Alpha 1317 × 927 dan Inductive 3394 × 1335 berhasil dibuka dengan QImage. File SVG Alpha 20.084 byte dan Inductive 60.202 byte lolos parsing XML. Otomasi viewer menjalankan zoom masuk/keluar, fit, penggantian model dan clear. Modul viewer sendiri lulus 29 test, termasuk marking, silent transition, penanganan kegagalan render dan ekspor.
+
+## Investigasi abort Qt
+
+Dengan Graphviz aktif, suite awal mengalami `Fatal Python error: Aborted`. Titik abort berpindah antara test viewer dan GUI, sementara modul viewer sendiri lulus 29 test. Traceback pada run gabungan berhenti di `QApplication.processEvents()`, terkadang ketika `TaskWorker` atau `ImportWorker` sedang berjalan. Mempertahankan satu QApplication untuk seluruh suite percobaan juga masih mereproduksi abort.
+
+Reproduksi terisolasi membuka viewer dengan SVG yang valid, menutupnya, membuang referensi terakhir, lalu memanggil `gc.collect()` di thread lain. Kode awal abort pada siklus pertama. `PetriNetViewer` dan `_ZoomView` saling memegang referensi kuat sehingga penghancuran widget bisa tertunda hingga cyclic GC di luar thread GUI. Setelah view memakai referensi balik yang lemah dan parent Qt yang eksplisit, 100 siklus reproduksi lolos dengan viewer terlepas sebelum GC berjalan. Test regresi baru memeriksa pelepasan tersebut setelah viewer berisi model ditutup. Urutan integrasi yang sebelumnya abort selesai dengan **134 passed, 1 skipped** dalam 53,50 detik. Skip itu adalah loader BPIC penuh karena flag belum diaktifkan pada run tersebut.
+
+## Integrasi GUI
+
+Smoke test dengan backend Windows membuka jendela utama dan memeriksa empat tab. Otomasi melalui jendela Windows juga menjalankan import Sepsis dengan worker asli, filter AND hingga 43 case, Cases, reset ke 1.050 case, discovery dan evaluation kedua algoritma pada log penuh, ekspor empat CSV statistik, dan clear saat filter berubah. Tes pytest melengkapi pemeriksaan impor gagal, atribut opsional, hasil kosong, pergantian dataset, serta pembuangan hasil worker dengan revisi lama. Otomasi menyimulasikan pemilihan file. Dialog asli, interaksi operator dan responsivitas dengan perekam layar belum diperiksa secara manual.
+
+## Reproduksi
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v --basetemp=.pytest-tmp
-$env:RUN_BPIC17_FULL="1"
-.\.venv\Scripts\python.exe -m pytest -v tests/test_loader.py::test_real_bpic17_dataset_full_validation --basetemp=.pytest-tmp
+$env:Path = "C:\Program Files\Graphviz\bin;" + $env:Path
+dot -V
+$env:RUN_BPIC17_FULL = "1"
+$env:RUN_STAGE2_FULL = "1"
+.\.venv\Scripts\python.exe -X faulthandler -m pytest -ra
+.\.venv\Scripts\python.exe -m src.run_discovery_eval "data/Sepsis Cases - Event Log.xes"
 ```
-
-Regresi BPIC17 dapat dijalankan dengan `RUN_BPIC17_FULL=1` dan `-k bpic`. Sepsis memerlukan dataset lokal dan `RUN_STAGE2_FULL=1`.

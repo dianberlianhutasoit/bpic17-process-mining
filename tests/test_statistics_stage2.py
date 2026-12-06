@@ -296,7 +296,9 @@ class TestStatisticsPanelWidget:
     def test_panel_with_real_sepsis_dataset_if_present(
         self, qapp: QApplication
     ) -> None:
-        sepsis_path = Path("data/Sepsis Cases - Event Log.xes.gz")
+        sepsis_path = Path("data/Sepsis Cases - Event Log.xes")
+        if not sepsis_path.exists():
+            sepsis_path = Path("data/Sepsis Cases - Event Log.xes.gz")
         if not sepsis_path.exists():
             pytest.skip("Sepsis dataset not present in data/ directory.")
 

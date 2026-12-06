@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import re
 import shutil
+from weakref import ref
 
 import pytest
 from pm4py.objects.petri_net.obj import Marking, PetriNet
@@ -182,6 +183,19 @@ def test_set_rendered_uses_worker_output(viewer) -> None:
     model = build_model()
     viewer.set_rendered(model, render_petri_net(model))
     assert viewer.has_model()
+
+
+@needs_dot
+def test_closed_viewer_is_released_on_gui_thread(app) -> None:
+    widget = PetriNetViewer()
+    widget.set_model(build_model())
+    assert widget.has_model()
+    widget.close()
+    viewer_ref = ref(widget)
+
+    # Releasing the last reference must not leave the Qt widget for cyclic GC.
+    del widget
+    assert viewer_ref() is None
 
 
 @needs_dot

@@ -6,7 +6,7 @@ discovery, evaluasi, Petri net viewer, ekspor.
 
 Tiga lapis:
 1. Log sintetis (selalu jalan).
-2. Sepsis Cases (jalan bila ``data/Sepsis Cases - Event Log.xes.gz`` ada).
+2. Sepsis Cases (jalan bila file XES atau XES.GZ tersedia di ``data/``).
    Evaluasi kualitas model ~2 menit, jadi butuh ``RUN_STAGE2_FULL=1``.
 3. BPIC17 (butuh ``RUN_BPIC17_FULL=1``; impor ~90 detik): angka Tahap 1
    direproduksi lewat filter generik.
@@ -46,7 +46,9 @@ from src.petri_net_viewer import PetriNetViewer, describe_model, render_petri_ne
 
 needs_dot = pytest.mark.skipif(shutil.which("dot") is None, reason="Graphviz (dot) tidak terpasang")
 
-SEPSIS_PATH = Path("data/Sepsis Cases - Event Log.xes.gz")
+SEPSIS_PATH = Path("data/Sepsis Cases - Event Log.xes")
+if not SEPSIS_PATH.exists():
+    SEPSIS_PATH = Path("data/Sepsis Cases - Event Log.xes.gz")
 BPIC_PATHS = (
     Path("data/BPI Challenge 2017.xes.gz"),
     Path("data/BPI_Challenge_2017.xes.gz"),

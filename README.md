@@ -41,7 +41,7 @@ Dataset tidak disimpan di Git. Unduh dari sumber resmi 4TU.ResearchData dan leta
 - [BPI Challenge 2017](https://data.4tu.nl/articles/dataset/BPI_Challenge_2017/12696884) — format XES atau XES.GZ.
 - [Sepsis Cases — Event Log](https://data.4tu.nl/articles/dataset/Sepsis_Cases_-_Event_Log/12707639) — format XES atau XES.GZ.
 
-Aplikasi dapat membuka file dari lokasi mana pun. Folder `data/` hanya menjadi lokasi yang dikenali oleh regression tests. File lokal yang ditemukan saat audit: `data/BPI_Challenge_2017.xes` (578.941.403 byte); Sepsis tidak ditemukan.
+Aplikasi dapat membuka file dari lokasi mana pun. Folder `data/` hanya menjadi lokasi yang dikenali oleh regression tests. Audit menggunakan `data/BPI_Challenge_2017.xes` dan `data/Sepsis Cases - Event Log.xes`.
 
 ## Menjalankan
 
@@ -65,16 +65,30 @@ Untuk mereproduksi jawaban latihan Tahap 1 dari filter generik: `contains O_Acce
 
 Hasil BPIC 2017 yang menjadi expected regression: 31.509 case, 1.202.267 event, mean cycle time 21,8996 hari; 11.7 C 17.228 case (18,1343 hari), D 3.720 (16,8775 hari), E 4.436 (23,5104 hari), 11.15 13 case, 11.18 3 case, dan 11.22 902 case (2,8627%). Loader otomatis dan delapan regression BPIC17 Tahap 2 lulus pada file lokal: overview, enam kondisi filter independen, dan ekspor CSV. Detail run ada di [laporan pengujian](docs/stage2_test_report.md).
 
-Hasil Sepsis yang tercatat di [laporan discovery/evaluation](docs/stage2_discovery_eval.md): 1.050 case, 15.214 event, 16 aktivitas. Alpha: fitness 0,2659; precision 0,4426; generalization 0,9132; simplicity 0,4783; soundness Not Sound. Inductive (`noise_threshold=0.0`): fitness 1,0000; precision 0,2576; generalization 0,9025; simplicity 0,6224; soundness N/A karena timeout WOFLAN. Dataset Sepsis tidak tersedia lokal saat audit ini, jadi hasil tersebut belum direproduksi ulang pada run audit ini.
+Eksperimen final memakai log Sepsis penuh yang sama untuk kedua model (1.050 case, 15.214 event, 16 aktivitas, mean cycle time 28,4691 hari), dengan preprocessing bersama pada PM4Py 2.7.23.13.
+
+| Metrik | Alpha (default) | Inductive (noise threshold 0,0) |
+| --- | ---: | ---: |
+| Place / transisi / arc | 6 / 16 / 34 | 39 / 50 / 116 |
+| Transisi silent | 0 | 34 |
+| Fitness | 0,2659 | 1,0000 |
+| Precision | 0,4426 | 0,2576 |
+| Generalization | 0,9132 | 0,9025 |
+| Simplicity | 0,4783 | 0,6224 |
+| Soundness | Not Sound | N/A (timeout WOFLAN 60 detik) |
 
 ## Pengujian
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest -v
+$env:Path = "C:\Program Files\Graphviz\bin;" + $env:Path
+dot -V
+$env:RUN_BPIC17_FULL = "1"
+$env:RUN_STAGE2_FULL = "1"
+.\.venv\Scripts\python.exe -X faulthandler -m pytest -ra
 ```
 
-Untuk dataset besar, gunakan env flag yang didukung test: `$env:RUN_BPIC17_FULL="1"` dan/atau `$env:RUN_STAGE2_FULL="1"`. Detail hasil aktual, skip, dan batasan tercatat di [docs/stage2_test_report.md](docs/stage2_test_report.md).
+Kedua flag mengaktifkan regresi BPIC17 penuh dan evaluasi Sepsis. Pengujian final dengan kedua dataset dan Graphviz menghasilkan 381 passed, 0 failed, dan 0 skipped. Rincian ada di [laporan pengujian](docs/stage2_test_report.md).
 
 ## Struktur project
 
@@ -102,10 +116,9 @@ tests/                      test unit, integrasi, dan regression
 docs/                       kontrak, laporan, alur demo, screenshot
 ```
 
-## Keterbatasan audit
+## Keterbatasan
 
-- Graphviz `dot` tidak terpasang di lingkungan audit, sehingga render Petri net, zoom/fit berbasis hasil render, serta ekspor PNG/SVG belum dapat diverifikasi pada run ini.
-- Dataset Sepsis tidak tersedia lokal; uji full Sepsis tidak dijalankan.
-- BPIC17 full loader lulus, tetapi regression filter khususnya belum berjalan ulang karena nama file test yang diharapkan tidak sama dengan nama file lokal.
-- Impor dan evaluasi log besar dapat memakan waktu/memori. Evaluasi soundness bisa timeout; UI menunjukkan `N/A` dengan alasan.
-- Pengujian GUI otomatis menggunakan Qt offscreen; uji penggunaan manual di desktop tetap diperlukan.
+- Render Petri net dan ekspor PNG/SVG memerlukan Graphviz pada PATH sesi aplikasi.
+- Impor dan evaluasi log besar dapat memakan waktu dan memori. WOFLAN dibatasi 60 detik pada aplikasi, dan Evaluation menampilkan alasan ketika hasil soundness N/A.
+- Sepsis tidak memiliki atribut `org:resource`. Statistik resource dan filter yang memerlukannya tidak tersedia pada log tersebut.
+- Pemeriksaan jendela Windows dan viewer dilakukan secara otomatis. Pemeriksaan dialog simpan, keterbacaan pada resolusi rekaman, dan responsivitas saat merekam masih perlu dilakukan.

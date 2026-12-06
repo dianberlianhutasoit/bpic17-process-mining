@@ -1,31 +1,13 @@
-# Alur Demo Tahap 2
+# Alur Demo Tahap 2 untuk Lima Anggota
 
-Disusun dari GUI aktual `src/main_window.py`; langkah ini adalah naskah, bukan klaim bahwa GUI telah dijalankan manual dalam audit ini.
+Jalankan `.\.venv\Scripts\python.exe main.py` dari root repo. Siapkan BPIC17 dan Sepsis di `data/`, folder keluaran yang dapat ditulis, serta Graphviz pada PATH terminal yang dipakai untuk membuka aplikasi. Gunakan `dot -V` sebelum merekam.
 
-## Persiapan
+| Anggota | Langkah di aplikasi | Hasil untuk ditunjukkan |
+| --- | --- | --- |
+| 1 | Kenalkan empat tab. Klik **Import**, buka BPIC17, lalu buka **Statistics**. | 31.509 case, 1.202.267 event, mean 21,8996 hari. Tunjukkan pilihan aktivitas yang dibaca dari file. |
+| 2 | Di dock **Filter**, pilih **Mengandung aktivitas** dan `O_Accepted`, lalu klik **Terapkan filter**. Tambahkan **Eventually follows** dari `O_Cancelled` ke `O_Accepted`. Buka **Cases**, cari Case ID, dan pilih satu trace. Ekspor hasil filter terakhir sebelum **Reset filter**. | Filter pertama menghasilkan 17.228 case dan mean 18,1343 hari. Setelah filter kedua, 902 case (2,8627% dari log asli) mempertahankan trace utuh. Reset mengembalikan 31.509 case. |
+| 3 | Klik **Import** dan buka Sepsis. Tinjau **Statistics** dan pilihan di dock **Filter**. Di **Discovery**, pilih **Alpha Miner**, klik **Jalankan discovery** dan tunggu viewer. | 1.050 case, 15.214 event, 16 aktivitas, mean 28,4691 hari. Kolom resource tidak tersedia. Alpha menghasilkan 6 place, 16 transisi dan 34 arc. Tunjukkan marking awal dan akhir. |
+| 4 | Pada **Evaluation**, klik **Jalankan evaluasi model aktif** untuk Alpha. Kembali ke **Discovery**, pilih **Inductive Miner** dengan noise threshold 0,0 lalu jalankan discovery. Evaluasi lagi pada log Sepsis yang sama. | Alpha Not Sound. Inductive memiliki 39 place, 50 transisi (34 silent) dan 116 arc. Jelaskan N/A bila WOFLAN mencapai batas 60 detik. |
+| 5 | Pada viewer Inductive, klik **Perbesar (+)**, **Perkecil (-)**, dan **Pas ke layar**. Gunakan **Ekspor gambar (PNG/SVG)...** untuk kedua format. Gunakan menu **Export** untuk statistik log aktif dan buka file hasilnya. | PNG dan SVG dapat dibuka. CSV memuat statistik untuk log aktif. Terapkan satu filter untuk menunjukkan model dan evaluasi dihapus saat log berubah. |
 
-- Siapkan file XES yang ingin didemonstrasikan. Untuk regresi BPIC17 gunakan `BPI_Challenge_2017.xes`.
-- Pastikan Graphviz terpasang dan `where.exe dot` berhasil agar visual Petri net serta PNG/SVG dapat didemonstrasikan.
-- Tutup aplikasi berat; impor BPIC17 dan evaluasi soundness dapat memakan waktu.
-
-## Urutan perekaman
-
-1. **Pembukaan dan Import** — tampilkan judul `Process Mining Analyzer - Tahap 2`, pilih **Import**, buka file, tunggu worker selesai dan progress/status kembali siap.
-2. **Statistics** — tunjukkan jumlah case/event, aktivitas dinamis, statistik resource bila tersedia, mean/median cycle time, dan aktivitas per case. Jelaskan bahwa atribut resource dapat tidak tersedia pada dataset tertentu.
-3. **Filter generik** — buka dock filter, pilih aktivitas dari pilihan dinamis log. Tunjukkan salah satu kondisi `contains` atau `ends with`, lalu terapkan. Tampilkan jumlah lolos dan denominator original.
-4. **Rantai dan reset** — tambahkan filter kedua untuk memperlihatkan AND dan trace utuh; pilih **Reset filter** dan pastikan statistik kembali ke original log.
-5. **Cases** — buka tab **Cases**, cari Case ID dan buka trace dari log aktif. Tunjukkan bahwa daftar mengikuti filter dan kembali penuh setelah reset.
-6. **Discovery** — pilih Alpha Miner, jalankan discovery pada log aktif; tunjukkan marking awal/akhir, label aktivitas, zoom dan fit. Ulangi dengan Inductive Miner jika waktu memadai untuk menunjukkan pergantian model.
-7. **Evaluation** — buka tab **Evaluation** dan tunjukkan metrik. Jika soundness N/A, baca penyebab timeout yang ditampilkan; jangan menggantinya dengan nol.
-8. **Export** — gunakan menu **Export** untuk menyimpan CSV statistik log aktif dan hasil filter terakhir. Buka salah satu file untuk menunjukkan isi hasil.
-9. **Penutup** — ringkas bahwa dataset/model/filter bekerja lewat alur general-purpose dan seluruh trace tetap dipertahankan.
-
-## Demonstrasi regresi BPIC17 opsional
-
-Pada log penuh, gunakan `contains O_Accepted` (17.228 case), lalu `ends with O_Cancelled` untuk memperlihatkan chain; reset. Filter lain yang dapat ditunjukkan: `contains O_Refused` (3.720), `ends with O_Cancelled` (4.436), repeated fraud complete (13), same resource fraud complete (3), dan eventually `O_Cancelled` -> `O_Accepted` (902 / 2,8627%). Angka ini adalah regression target; konfirmasi di layar dengan run aktual sebelum menyebutnya sebagai hasil demo.
-
-## Batasan yang harus diperhatikan
-
-- Jika `dot` belum tersedia, jangan menjanjikan visual Petri net atau ekspor gambar; viewer memerlukan Graphviz.
-- Jangan menyebut Sepsis telah direproduksi dalam sesi demo kecuali dataset dan run aktual tersedia.
-- GUI automated tests berjalan offscreen. Lakukan pengecekan responsivitas, interaksi file dialog, zoom/fit dan ekspor pada desktop sebelum rekam.
+Jaga Sepsis dalam kondisi tanpa filter saat menjalankan kedua eksperimen agar metrik dapat dibandingkan. BPIC17 dapat memerlukan beberapa menit untuk impor. Sisipkan potongan setelah proses selesai bila perlu menjaga durasi video. Saat latihan, cek keterbacaan label, dialog simpan, dan respons aplikasi sambil merekam.
