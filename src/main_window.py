@@ -1,8 +1,20 @@
-"""Jendela utama (F01-F07 sisi GUI). Hanya mengatur input, memanggil modul, menampilkan hasil."""
+"""Jendela utama Tahap 2: aplikasi process mining general-purpose.
+
+Alur: Import -> Statistics -> Filter -> Cases -> Reset -> Discovery -> Evaluation.
+MainWindow hanya mengatur input, memanggil modul, dan menampilkan hasil; seluruh
+perhitungan ada di modul anggota (filter_engine, overview, discovery, evaluation).
+
+Aturan stale result (docs/stage2_contract.md aturan 6): setiap worker membawa
+``revision_id``. Hasil dengan revisi yang sudah berbeda dari ``AppState.revision_id``
+dibuang. Aksi yang saling bertabrakan dinonaktifkan selama ada worker berjalan.
+
+GUI Tahap 1 (tab per exercise) dipertahankan di src/stage1_window.py untuk regresi.
+"""
 
 from __future__ import annotations
 
 import platform
+import shutil
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -11,67 +23,64 @@ from PySide6.QtCore import QThread, Qt
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
+    QDockWidget,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QSplitter,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from src.advanced_analysis import analyze_11_15, analyze_11_18, analyze_11_22
-from src.analysis_117 import analyze_117
-from src.analysis_panel import AnalysisPanel
-from src.constants import COL_CASE_ID
-from src.data_loader import LoadedEventLog, open_xes_file_dialog
-from src.overview import filter_case_durations
-from src.table_model import make_table, show_dataframe
-from src.workers import AnalysisWorker, LoadWorker
-
+from src import app_state, exporter
 from src.case_explorer import CaseExplorerWidget
-from src import exporter
+from src.contracts import AppState
+from src.data_loader import LoadedEventLog, open_xes_file_dialog
+from src.discovery import discover_model
+from src.evaluation import evaluate_model
+from src.evaluation_panel import EvaluationPanel
+from src.filter_engine import apply_filter
+from src.filter_panel import FilterPanel
+from src.overview import build_statistics
+from src.petri_net_viewer import PetriNetViewer, render_petri_net
+from src.statistics_panel import StatisticsPanel
+from src.workers import ImportWorker, TaskWorker
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
-ANALYSES = {
-    "11.7": analyze_117,
-    "11.15": analyze_11_15,
-    "11.18": analyze_11_18,
-    "11.22": analyze_11_22,
-}
-ANALYSIS_ORDER = ["11.7", "11.15", "11.18", "11.22"]
+ALGORITHMS: tuple[tuple[str, str], ...] = (
+    ("Alpha Miner", "alpha"),
+    ("Inductive Miner", "inductive"),
+)
+# Di atas ambang ini, ekspor seluruh event case lolos ditanyakan dulu (file bisa ratusan MB).
+LARGE_EVENT_EXPORT = 200_000
 
-# Judul daftar case di Case Explorer untuk hasil 11.7 (C, D, E)
-EXPLORER_TITLES_117 = {
-    "C": "Exercise 11.7 C (successful)",
-    "D": "Exercise 11.7 D (unsuccessful)",
-    "E": "Exercise 11.7 E (canceled)",
-}
-
-
-def explorer_titles(key: str) -> list[str]:
-    """Judul daftar case di Case Explorer yang dihasilkan oleh satu analisis."""
-    if key == "11.7":
-        return list(EXPLORER_TITLES_117.values())
-    return [f"Exercise {key}"]
+NO_MODEL_TEXT = "Belum ada model. Jalankan discovery pada log aktif."
+NO_EVALUATION_TEXT = "Belum ada evaluasi. Jalankan discovery lalu evaluasi."
 
 
 def format_dataset_info(loaded: LoadedEventLog) -> str:
-    a = loaded.attributes
-    lifecycle = f"ada {a['lifecycle_values']}" if loaded.has_lifecycle else "TIDAK ADA"
+    a = loaded.attributes or {}
+    lifecycle_values = a.get("lifecycle_values") or []
+    lifecycle = f"ada {lifecycle_values}" if loaded.has_lifecycle else "TIDAK ADA"
     resource = (
-        f"ada ({a['unique_resources']} unik, {a['missing_resource_events']} event kosong)"
+        f"ada ({a.get('unique_resources', 0)} unik, "
+        f"{a.get('missing_resource_events', 0)} event kosong)"
         if loaded.has_resource
         else "TIDAK ADA"
     )
+    case_attrs = a.get("case_attributes") or []
+    event_attrs = a.get("event_attributes") or []
     lines = [
         f"Nama file     : {loaded.file_name}",
         f"Path aktif    : {loaded.file_path}",
@@ -83,8 +92,8 @@ def format_dataset_info(loaded: LoadedEventLog) -> str:
         f"Lifecycle     : {lifecycle}",
         f"Resource      : {resource}",
         "",
-        f"Atribut case  ({len(a['case_attributes'])}): {', '.join(a['case_attributes'])}",
-        f"Atribut event ({len(a['event_attributes'])}): {', '.join(a['event_attributes'])}",
+        f"Atribut case  ({len(case_attrs)}): {', '.join(case_attrs)}",
+        f"Atribut event ({len(event_attrs)}): {', '.join(event_attrs)}",
         "",
         "Peringatan    : " + ("(tidak ada)" if not loaded.warnings else ""),
     ]
@@ -94,59 +103,104 @@ def format_dataset_info(loaded: LoadedEventLog) -> str:
 
 def build_about_text() -> str:
     lines = [
-        "BPIC17 Event Log Analyzer - Proyek Tahap 1 (Process Mining)",
-        "Menjawab Latihan Bab 11 FBPM: 11.7 A-E, 11.15, 11.18, 11.22",
+        "Process Mining Analyzer - Proyek Tahap 2 (Discovery dan Evaluasi Model)",
+        "Menjalankan Alpha Miner dan Inductive Miner dengan PM4Py pada log XES apa pun.",
         "",
         f"Python : {platform.python_version()} ({platform.platform()})",
     ]
-    for pkg in ("pm4py", "pandas", "numpy", "PySide6", "matplotlib", "lxml"):
+    for pkg in ("pm4py", "pandas", "numpy", "PySide6", "graphviz", "matplotlib", "lxml"):
         try:
             version = metadata.version(pkg)
         except metadata.PackageNotFoundError:
             version = "tidak terpasang"
-        lines.append(f"{pkg:<8}: {version}")
+        lines.append(f"{pkg:<9}: {version}")
+    dot = shutil.which("dot")
+    lines.append(f"Graphviz 'dot': {dot if dot else 'tidak ditemukan (Petri net tidak bisa digambar)'}")
     return "\n".join(lines)
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("BPIC17 Event Log Analyzer - Tahap 1")
-        self.resize(1320, 820)
+        self.setWindowTitle("Process Mining Analyzer - Tahap 2")
+        self.resize(1400, 860)
 
+        self.state = AppState()
         self.loaded: LoadedEventLog | None = None
-        self.overview: dict[str, Any] | None = None
-        self.results: dict[str, dict[str, Any]] = {}
+        self.stats: dict[str, Any] | None = None
+        self.last_filter_result: dict[str, Any] | None = None
+        self.last_filter_chain: list[dict[str, Any]] = []
+        self._pending_spec: dict[str, Any] | None = None
+        self._status_note = ""
         self._threads: list[QThread] = []
+        self._tasks: set[str] = set()
         self._loading = False
-        self._current: str | None = None
-        self._queue: list[str] = []
-        self._failed: list[str] = []
 
+        self._build_panels()
         self._build_toolbar()
         self._build_tabs()
+        self._build_filter_dock()
         self._build_statusbar()
         self._update_enabled_state()
 
     # ------------------------------------------------------------------ UI
+    def _build_panels(self) -> None:
+        self.filter_panel = FilterPanel()
+        self.stats_panel = StatisticsPanel()
+        self.explorer = CaseExplorerWidget()
+        self.viewer = PetriNetViewer()
+        self.eval_panel = EvaluationPanel()
+
+        self.filter_panel.apply_requested.connect(self.on_apply_filter)
+        self.filter_panel.reset_requested.connect(self.on_reset_filters)
+        self.stats_panel.open_case_requested.connect(self.open_case_in_explorer)
+
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Utama")
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
 
-        self.act_import = QAction("Impor XES...", self)
+        self.act_import = QAction("Import", self)
         self.act_import.setShortcut("Ctrl+O")
         self.act_import.triggered.connect(self.on_import)
 
-        self.act_run_all = QAction("Jalankan semua analisis", self)
-        self.act_run_all.setShortcut("Ctrl+R")
-        self.act_run_all.triggered.connect(lambda: self.request_analysis(ANALYSIS_ORDER))
+        self.act_reset = QAction("Reset filter", self)
+        self.act_reset.triggered.connect(self.on_reset_filters)
 
-        self.act_reset = QAction("Reset semua hasil", self)
-        self.act_reset.triggered.connect(self.on_reset_all)
+        self.act_export_stats = QAction("Ekspor statistik log aktif (CSV)...", self)
+        self.act_export_stats.triggered.connect(self.on_export_statistics)
+        self.act_export_filter = QAction("Ekspor hasil filter terakhir (CSV)...", self)
+        self.act_export_filter.triggered.connect(self.on_export_filter)
+        export_menu = QMenu(self)
+        export_menu.addAction(self.act_export_stats)
+        export_menu.addAction(self.act_export_filter)
+        self.btn_export = QToolButton()
+        self.btn_export.setText("Export")
+        self.btn_export.setMenu(export_menu)
+        self.btn_export.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
-        for act in (self.act_import, self.act_run_all, self.act_reset):
-            toolbar.addAction(act)
+        self.act_info = QAction("Info dataset && versi", self)
+        self.act_info.triggered.connect(self.on_show_info)
+
+        # Tombol "Filter" milik dock (tampil/sembunyikan panel filter) ditambahkan di _build_filter_dock.
+        toolbar.addAction(self.act_import)
+        self._toolbar = toolbar
+        toolbar.addAction(self.act_reset)
+        toolbar.addWidget(self.btn_export)
+        toolbar.addAction(self.act_info)
+
+    def _build_filter_dock(self) -> None:
+        self.filter_dock = QDockWidget("Filter", self)
+        self.filter_dock.setWidget(self.filter_panel)
+        self.filter_dock.setMinimumWidth(320)
+        self.filter_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetMovable
+        )
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.filter_dock)
+        toggle = self.filter_dock.toggleViewAction()
+        toggle.setText("Filter")
+        self._toolbar.insertAction(self.act_reset, toggle)
 
     def _build_statusbar(self) -> None:
         self.status_label = QLabel("Siap. Impor file XES untuk memulai.")
@@ -159,167 +213,146 @@ class MainWindow(QMainWindow):
     def _build_tabs(self) -> None:
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
+        self.tabs.addTab(self.stats_panel, "Statistics")
+        self.tabs.addTab(self.explorer, "Cases")
+        self.tabs.addTab(self._build_discovery_tab(), "Discovery")
+        self.tabs.addTab(self._build_evaluation_tab(), "Evaluation")
 
-        self.panels: dict[str, AnalysisPanel] = {
-            "11.7": AnalysisPanel(
-                "11.7",
-                "Exercise 11.7 (A-E)",
-                "Jumlah case, mean cycle time, successful (contains O_Accepted), "
-                "unsuccessful (contains O_Refused), dan canceled (event terakhir O_Cancelled). "
-                "Successful dan unsuccessful boleh overlap.",
-            ),
-            "11.15": AnalysisPanel(
-                "11.15",
-                "Exercise 11.15 - repeated complete",
-                "Case dengan W_Assess potential fraud berstatus complete minimal 2x. "
-                "Hanya lifecycle:transition = complete yang dihitung.",
-            ),
-            "11.18": AnalysisPanel(
-                "11.18",
-                "Exercise 11.18 - same resource",
-                "Lanjutan 11.15: minimal dua complete oleh resource yang sama dalam satu case. "
-                "Resource kosong tidak dianggap resource yang sama.",
-            ),
-            "11.22": AnalysisPanel(
-                "11.22",
-                "Exercise 11.22 - eventually follows",
-                "Case dengan O_Cancelled yang kemudian diikuti O_Accepted (tidak harus bertetangga). "
-                "Persentase dihitung terhadap seluruh case log aktif.",
-            ),
-        }
-        for key, panel in self.panels.items():
-            panel.run_requested.connect(lambda k: self.request_analysis([k]))
-            panel.reset_requested.connect(self.on_panel_reset)
-            panel.open_case_requested.connect(self.open_case_in_explorer)
+    def _build_discovery_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self.algorithm_combo = QComboBox()
+        for label, key in ALGORITHMS:
+            self.algorithm_combo.addItem(label, key)
+        self.noise_spin = QDoubleSpinBox()
+        self.noise_spin.setRange(0.0, 1.0)
+        self.noise_spin.setSingleStep(0.05)
+        self.noise_spin.setDecimals(2)
+        self.noise_spin.setValue(0.0)
+        self.noise_spin.setToolTip("Hanya untuk Inductive Miner. Baseline = 0.0.")
+        self.btn_discover = QPushButton("Jalankan discovery")
+        self.discovery_status = QLabel(NO_MODEL_TEXT)
+        self.discovery_status.setWordWrap(True)
+        self.discovery_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
-        self.explorer = CaseExplorerWidget()
-
-        self.tab_dataset = self._build_dataset_tab()
-        self.tab_overview = self._build_overview_tab()
-        tab_1115_1118 = QTabWidget()
-        tab_1115_1118.addTab(self.panels["11.15"], "11.15 Repeated complete")
-        tab_1115_1118.addTab(self.panels["11.18"], "11.18 Same resource")
-
-        self.tabs.addTab(self.tab_dataset, "Dataset")
-        self.tabs.addTab(self.tab_overview, "Overview")
-        self.tabs.addTab(self.panels["11.7"], "Exercise 11.7")
-        self.tabs.addTab(tab_1115_1118, "Exercise 11.15 && 11.18")
-        self.tabs.addTab(self.panels["11.22"], "Exercise 11.22")
-        self.tabs.addTab(self.explorer, "Case Explorer")
-        self.tabs.addTab(self._build_export_tab(), "Export")
-        self.tabs.addTab(self._build_about_tab(), "About")
-        self._tab_1115_1118 = tab_1115_1118
-
-    def _build_dataset_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addWidget(QLabel("<h2>Dataset & Status</h2>"))
-        self.btn_import = QPushButton("Pilih && Impor File XES...")
-        self.btn_import.clicked.connect(self.on_import)
-        self.lbl_file = QLabel("File aktif: (belum ada)")
-        self.dataset_info = QPlainTextEdit()
-        self.dataset_info.setReadOnly(True)
-        self.dataset_info.setFont(QFont("Consolas", 10))
-        self.dataset_info.setPlaceholderText("Informasi file, atribut, dan peringatan akan tampil di sini.")
-        lay.addWidget(self.btn_import)
-        lay.addWidget(self.lbl_file)
-        lay.addWidget(self.dataset_info, 1)
-        return w
-
-    def _build_overview_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        self.tbl_metrics = make_table()
-        self.tbl_lifecycle = make_table()
-        self.tbl_activity = make_table()
-        self.tbl_percase = make_table()
-        self.lbl_percase = QLabel("Durasi per case")
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Cari Case ID (klik dua kali baris untuk buka di Case Explorer)")
-        self.search_edit.textChanged.connect(self._refresh_overview_cases)
-        self.tbl_percase.doubleClicked.connect(self._open_from_overview)
-
-        top = QSplitter(Qt.Orientation.Horizontal)
-        for title, table in (
-            ("Metrik dasar", self.tbl_metrics),
-            ("Distribusi lifecycle", self.tbl_lifecycle),
-            ("Frekuensi aktivitas", self.tbl_activity),
-        ):
-            box = QWidget()
-            box_lay = QVBoxLayout(box)
-            box_lay.setContentsMargins(0, 0, 0, 0)
-            box_lay.addWidget(QLabel(f"<b>{title}</b>"))
-            box_lay.addWidget(table)
-            top.addWidget(box)
-
-        bottom = QWidget()
-        bottom_lay = QVBoxLayout(bottom)
-        bottom_lay.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
-        row.addWidget(self.lbl_percase)
-        row.addWidget(self.search_edit, 1)
-        bottom_lay.addLayout(row)
-        bottom_lay.addWidget(self.tbl_percase)
-
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(top)
-        splitter.addWidget(bottom)
-        splitter.setSizes([320, 420])
-        lay.addWidget(QLabel("<h2>Event Log Overview</h2>"))
-        lay.addWidget(splitter, 1)
-        return w
-
-    def _build_export_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addWidget(QLabel("<h2>Ekspor hasil ke CSV</h2>"))
-        info = QLabel(
-            "Ringkasan memuat nama analisis, aturan/filter, jumlah, mean/persentase, dan denominator. "
-            "Daftar case memuat case ID per analisis beserta file evidence."
-        )
-        info.setWordWrap(True)
-        self.btn_export_summary = QPushButton("Ekspor ringkasan semua hasil (CSV)...")
-        self.btn_export_summary.clicked.connect(self.on_export_summary)
-        self.export_combo = QComboBox()
-        self.btn_export_cases = QPushButton("Ekspor daftar case + evidence (CSV)...")
-        self.btn_export_cases.clicked.connect(self.on_export_cases)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Daftar case dari:"))
-        row.addWidget(self.export_combo)
-        row.addWidget(self.btn_export_cases)
+        row.addWidget(QLabel("Algoritma:"))
+        row.addWidget(self.algorithm_combo)
+        row.addWidget(QLabel("noise_threshold:"))
+        row.addWidget(self.noise_spin)
+        row.addWidget(self.btn_discover)
         row.addStretch(1)
-        lay.addWidget(info)
-        lay.addWidget(self.btn_export_summary)
-        lay.addLayout(row)
-        lay.addStretch(1)
-        return w
+        layout.addLayout(row)
+        layout.addWidget(self.discovery_status)
+        layout.addWidget(self.viewer, 1)
 
-    def _build_about_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addWidget(QLabel("<h2>About</h2>"))
-        text = QPlainTextEdit(build_about_text())
-        text.setReadOnly(True)
-        text.setFont(QFont("Consolas", 10))
-        lay.addWidget(text, 1)
-        return w
+        self.btn_discover.clicked.connect(self.on_run_discovery)
+        self.algorithm_combo.currentIndexChanged.connect(self._update_enabled_state)
+        return tab
+
+    def _build_evaluation_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self.btn_evaluate = QPushButton("Jalankan evaluasi model aktif")
+        self.eval_status = QLabel(NO_EVALUATION_TEXT)
+        self.eval_status.setWordWrap(True)
+        row = QHBoxLayout()
+        row.addWidget(self.btn_evaluate)
+        row.addStretch(1)
+        layout.addLayout(row)
+        layout.addWidget(self.eval_status)
+        layout.addWidget(self.eval_panel, 1)
+        self.btn_evaluate.clicked.connect(self.on_run_evaluation)
+        return tab
 
     # ------------------------------------------------------------ enable/disable
     def _busy(self) -> bool:
-        return self._loading or self._current is not None or bool(self._queue)
+        return self._loading or bool(self._tasks)
 
-    def _update_enabled_state(self) -> None:
-        ready = self.loaded is not None and not self._loading
+    def _update_enabled_state(self, *_args) -> None:
         busy = self._busy()
+        has_log = self.state.active_df is not None
         self.act_import.setEnabled(not busy)
-        self.btn_import.setEnabled(not busy)
-        self.act_run_all.setEnabled(ready and not busy)
-        self.act_reset.setEnabled(ready and not busy)
-        for panel in self.panels.values():
-            panel.set_ready(ready)
-        has_results = bool(self.results)
-        self.btn_export_summary.setEnabled(has_results)
-        self.btn_export_cases.setEnabled(has_results)
+        self.act_reset.setEnabled(not busy and bool(self.state.filter_specs))
+        self.act_export_stats.setEnabled(not busy and self.stats is not None)
+        self.act_export_filter.setEnabled(not busy and self.last_filter_result is not None)
+        self.filter_panel.set_busy(busy)
+        self.btn_discover.setEnabled(not busy and has_log)
+        self.algorithm_combo.setEnabled(not busy)
+        inductive = self.algorithm_combo.currentData() == "inductive"
+        self.noise_spin.setEnabled(not busy and inductive)
+        self.btn_evaluate.setEnabled(not busy and self.state.active_model is not None)
+
+    # ------------------------------------------------------------------ worker
+    def _start_worker(self, worker: QThread) -> None:
+        worker.finished.connect(self._on_thread_finished)
+        self._threads.append(worker)
+        worker.start()
+
+    def _on_thread_finished(self) -> None:
+        sender = self.sender()
+        if sender in self._threads:
+            self._threads.remove(sender)
+        if sender is not None:
+            sender.deleteLater()
+
+    def _run_task(self, kind: str, func, status: str) -> None:
+        worker = TaskWorker(kind, self.state.revision_id, func, self)
+        worker.succeeded.connect(self._on_task_done)
+        worker.failed.connect(self._on_task_failed)
+        self._tasks.add(kind)
+        self.progress.setRange(0, 0)  # indikator "sibuk"
+        self.progress.show()
+        self.status_label.setText(status)
+        self._start_worker(worker)
+        self._update_enabled_state()
+
+    def _finish_if_idle(self) -> None:
+        if not self._busy():
+            self.progress.hide()
+            self.progress.setRange(0, 100)
+        self._update_enabled_state()
+
+    def _on_task_done(self, kind: str, revision_id: int, result: Any) -> None:
+        self._tasks.discard(kind)
+        if not app_state.is_current(self.state, revision_id):
+            self._finish_if_idle()  # hasil usang (log berubah saat worker berjalan): dibuang
+            return
+        handlers = {
+            "statistics": self._handle_statistics,
+            "filter": self._handle_filter,
+            "discovery": self._handle_discovery,
+            "render": self._handle_render,
+            "evaluation": self._handle_evaluation,
+        }
+        handlers[kind](revision_id, result)
+        self._finish_if_idle()
+
+    def _on_task_failed(self, kind: str, revision_id: int, message: str) -> None:
+        self._tasks.discard(kind)
+        if not app_state.is_current(self.state, revision_id):
+            self._finish_if_idle()
+            return
+        if kind == "statistics":
+            self.status_label.setText("Gagal menghitung statistik log aktif.")
+            QMessageBox.critical(self, "Statistik gagal", message)
+        elif kind == "filter":
+            self._pending_spec = None
+            self.status_label.setText("Filter gagal. Log aktif tidak berubah.")
+            QMessageBox.critical(self, "Filter gagal", message)
+        elif kind == "discovery":
+            self.discovery_status.setText(f"Discovery gagal. {message}")
+            self.status_label.setText("Discovery gagal.")
+            QMessageBox.critical(self, "Discovery gagal", message)
+        elif kind == "render":
+            self.viewer.show_error(message)
+            self.status_label.setText("Petri net gagal digambar.")
+        elif kind == "evaluation":
+            self.eval_panel.clear()
+            self.eval_status.setText(f"Evaluasi gagal. {message}")
+            self.status_label.setText("Evaluasi gagal.")
+            QMessageBox.critical(self, "Evaluasi gagal", message)
+        self._finish_if_idle()
 
     # ------------------------------------------------------------------ impor
     def on_import(self) -> None:
@@ -334,168 +367,182 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         self.progress.show()
         self.status_label.setText(f"Memuat {Path(path).name}...")
-        worker = LoadWorker(path, self)
+        worker = ImportWorker(path, self)
         worker.progress.connect(self._on_load_progress)
-        worker.succeeded.connect(self._on_loaded)
-        worker.failed.connect(self._on_load_failed)
+        worker.succeeded.connect(self._on_imported)
+        worker.failed.connect(self._on_import_failed)
         self._start_worker(worker)
         self._update_enabled_state()
-
-    def _start_worker(self, worker: QThread) -> None:
-        worker.finished.connect(self._on_thread_finished)
-        self._threads.append(worker)
-        worker.start()
-
-    def _on_thread_finished(self) -> None:
-        sender = self.sender()
-        if sender in self._threads:
-            self._threads.remove(sender)
-        if sender is not None:
-            sender.deleteLater()
 
     def _on_load_progress(self, message: str, percent: int) -> None:
         self.status_label.setText(message)
         self.progress.setValue(percent)
 
-    def _on_loaded(self, loaded: LoadedEventLog, overview: dict[str, Any]) -> None:
+    def _on_imported(self, loaded: LoadedEventLog) -> None:
         self._loading = False
-        self._reset_results()
         self.loaded = loaded
-        self.overview = overview
-        self.lbl_file.setText(f"File aktif: {loaded.file_name}  |  status: {loaded.status}")
-        self.dataset_info.setPlainText(format_dataset_info(loaded))
-        self._fill_overview()
-        self.explorer.set_log(loaded.dataframe)
-        self.progress.hide()
-        self.status_label.setText(
-            f"Selesai memuat {loaded.total_cases:,} case dan {loaded.total_events:,} event."
-        )
-        self._update_enabled_state()
-        self.tabs.setCurrentWidget(self.tab_overview)
+        self.stats = None
+        self.last_filter_result = None
+        self.last_filter_chain = []
+        self._pending_spec = None
+        self._status_note = ""
+        self._clear_all_views()
+        app_state.set_log(self.state, loaded.dataframe)
+        self.tabs.setCurrentWidget(self.stats_panel)
+        self._start_statistics()
         if loaded.warnings:
             QMessageBox.warning(self, "Peringatan impor", "\n".join(loaded.warnings))
 
-    def _on_load_failed(self, message: str) -> None:
+    def _on_import_failed(self, message: str) -> None:
         self._loading = False
-        self.progress.hide()
-        self.status_label.setText("Gagal memuat file XES.")
-        self._update_enabled_state()
+        self.status_label.setText("Gagal memuat file XES. Log yang aktif sebelumnya tidak berubah.")
+        self._finish_if_idle()
         QMessageBox.critical(self, "Gagal memuat XES", message)
 
-    # --------------------------------------------------------------- overview
-    def _fill_overview(self) -> None:
-        summary = self.overview["summary"]
-        show_dataframe(self.tbl_metrics, summary["overview_metrics"])
-        show_dataframe(self.tbl_lifecycle, summary["lifecycle_frequencies"])
-        show_dataframe(self.tbl_activity, summary["activity_frequencies"])
-        self.search_edit.blockSignals(True)
-        self.search_edit.setText("")
-        self.search_edit.blockSignals(False)
-        self._refresh_overview_cases()
+    # --------------------------------------------------------------- tampilan
+    def _clear_model_views(self) -> None:
+        """Hapus model, evaluasi, dan gambarnya (log aktif berubah)."""
+        self.state.active_model = None
+        self.state.evaluation = None
+        self.viewer.clear()
+        self.eval_panel.clear()
+        self.discovery_status.setText(NO_MODEL_TEXT)
+        self.eval_status.setText(NO_EVALUATION_TEXT)
 
-    def _refresh_overview_cases(self, *_args) -> None:
-        if self.overview is None:
+    def _clear_all_views(self) -> None:
+        self._clear_model_views()
+        self.stats_panel.clear()
+        self.filter_panel.clear()
+        self.explorer.clear()
+
+    def _dataset_name(self) -> str:
+        return self.loaded.file_name if self.loaded is not None else "-"
+
+    # ------------------------------------------------------------- statistik
+    def _start_statistics(self) -> None:
+        df = self.state.active_df
+        if df is None:
             return
-        per_case = self.overview["per_case"]
-        filtered = filter_case_durations(per_case, search_query=self.search_edit.text())
-        show_dataframe(self.tbl_percase, filtered)
-        self.lbl_percase.setText(
-            f"<b>Durasi per case</b> ({len(filtered):,} dari {len(per_case):,} case, satuan hari)"
+        self._run_task("statistics", lambda: build_statistics(df), "Menghitung statistik log aktif...")
+
+    def _handle_statistics(self, revision_id: int, stats: dict[str, Any]) -> None:
+        self.stats = stats
+        chain = self.state.filter_specs
+        description = exporter.describe_filters(chain)
+        self.stats_panel.set_statistics(
+            stats,
+            dataset_name=self._dataset_name(),
+            filter_description=description if chain else None,
+        )
+        self.filter_panel.set_log(stats)
+        self.filter_panel.set_active_filter(description, len(chain))
+        self.explorer.set_log(self.state.active_df, f"Filter: {description}" if chain else None)
+        summary = stats["summary"]
+        base = f"Log aktif: {summary['total_cases']:,} case, {summary['total_events']:,} event."
+        self.status_label.setText(f"{self._status_note}  |  {base}" if self._status_note else base)
+
+    # ---------------------------------------------------------------- filter
+    def on_apply_filter(self, spec: dict[str, Any]) -> None:
+        if self._busy() or self.state.active_df is None:
+            return
+        df = self.state.active_df
+        original = app_state.original_case_count(self.state)
+        self._pending_spec = dict(spec)
+        self._run_task(
+            "filter",
+            lambda: apply_filter(df, spec, original_case_count=original),
+            f"Menerapkan filter {exporter.describe_filter(spec)}...",
         )
 
-    def _open_from_overview(self, index) -> None:
-        df = self.tbl_percase.model().dataframe
-        self.open_case_in_explorer(str(df[COL_CASE_ID].iat[index.row()]))
-
-    # --------------------------------------------------------------- analisis
-    def request_analysis(self, keys: list[str]) -> None:
-        if self.loaded is None or self._loading:
+    def _handle_filter(self, revision_id: int, result: dict[str, Any]) -> None:
+        spec = self._pending_spec or {}
+        self._pending_spec = None
+        summary = result["summary"]
+        if summary["matching_cases"] == 0:
+            # Hasil kosong valid (bukan error), tetapi log kosong tidak bisa dianalisis lebih lanjut.
+            text = f"Filter {exporter.describe_filter(spec)}: tidak ada case yang lolos."
+            self.status_label.setText(f"{text} Log aktif tidak diubah.")
+            QMessageBox.information(self, "Tidak ada case", f"{text}\nLog aktif tidak diubah.")
             return
-        if self._current is None and not self._queue:
-            self._failed.clear()  # mulai putaran baru
-        for key in keys:
-            if key != self._current and key not in self._queue:
-                self._queue.append(key)
-        self._start_next()
-        self._update_enabled_state()
-
-    def _start_next(self) -> None:
-        if self._current is not None or not self._queue or self.loaded is None:
+        if not app_state.apply_filter_result(self.state, revision_id, spec, result["filtered_df"]):
             return
-        key = self._queue.pop(0)
-        self._current = key
-        self.panels[key].set_running(True)
-        self.progress.setRange(0, 0)  # indikator "sibuk"
-        self.progress.show()
-        self.status_label.setText(f"Menghitung Exercise {key}... (BPIC17 penuh bisa butuh beberapa detik-menit)")
-        worker = AnalysisWorker(key, ANALYSES[key], self.loaded.dataframe, self)
-        worker.succeeded.connect(self._on_analysis_done)
-        worker.failed.connect(self._on_analysis_failed)
-        self._start_worker(worker)
+        self.last_filter_result = result
+        self.last_filter_chain = [dict(item) for item in self.state.filter_specs]
+        self._clear_model_views()
+        self._status_note = (
+            f"{summary['matching_cases']:,} case lolos dari {summary['denominator_cases']:,} "
+            f"case log asal ({summary['percentage']:.4f}%)"
+        )
+        self._start_statistics()
 
-    def _on_analysis_done(self, key: str, result: dict[str, Any]) -> None:
-        self.results[key] = result
-        if key in self._failed:
-            self._failed.remove(key)
-        self.panels[key].show_result(result)
-        if key == "11.7":
-            subsets = result["summary"]["case_ids_by_question"]
-            for code, title in EXPLORER_TITLES_117.items():
-                self.explorer.show_cases(title, subsets[code])
-        else:
-            self.explorer.show_cases(f"Exercise {key}", result["case_ids"])
-        self._current = None
-        self._refresh_export_combo()
-        self._continue_or_finish()
-
-    def _on_analysis_failed(self, key: str, message: str) -> None:
-        self.panels[key].set_running(False)
-        self.panels[key].status_label.setText("Gagal.")
-        if key not in self._failed:
-            self._failed.append(key)
-        self._current = None
-        QMessageBox.critical(self, f"Analisis {key} gagal", message)
-        self._continue_or_finish()
-
-    def _continue_or_finish(self) -> None:
-        if self._queue:
-            self._start_next()
-        else:
-            self.progress.hide()
-            self.progress.setRange(0, 100)
-            if self._failed:
-                self.status_label.setText(
-                    "Analisis selesai, tetapi GAGAL untuk: " + ", ".join(self._failed)
-                )
-            else:
-                self.status_label.setText("Analisis selesai.")
-        self._update_enabled_state()
-
-    # ------------------------------------------------------------------ reset
-    def _reset_results(self) -> None:
-        self.results.clear()
-        self._queue.clear()
-        for panel in self.panels.values():
-            panel.clear()
-        self.explorer.clear()
-        self._refresh_export_combo()
-
-    def on_reset_all(self) -> None:
-        if self._busy():
+    def on_reset_filters(self) -> None:
+        if self._busy() or not self.state.filter_specs:
             return
-        self._reset_results()
-        if self.loaded is not None:
-            self.explorer.set_log(self.loaded.dataframe)
-        self.status_label.setText("Semua hasil direset. Dataset tetap aktif; analisis bisa dijalankan ulang.")
-        self._update_enabled_state()
+        app_state.reset_filters(self.state)
+        self.last_filter_result = None
+        self.last_filter_chain = []
+        self._clear_model_views()
+        self._status_note = "Filter direset ke log asli"
+        self._start_statistics()
 
-    def on_panel_reset(self, key: str) -> None:
-        self.results.pop(key, None)
-        self.panels[key].clear()
-        for title in explorer_titles(key):
-            self.explorer.remove_cases(title)
-        self._refresh_export_combo()
-        self._update_enabled_state()
+    # ------------------------------------------------------------- discovery
+    def on_run_discovery(self) -> None:
+        if self._busy() or self.state.active_df is None:
+            return
+        algorithm = self.algorithm_combo.currentData()
+        label = self.algorithm_combo.currentText()
+        noise = float(self.noise_spin.value())
+        df = self.state.active_df
+        self._clear_model_views()  # model lama tidak boleh tampak seperti hasil baru
+        self._run_task(
+            "discovery",
+            lambda: discover_model(df, algorithm, noise),
+            f"Discovery {label}... (log besar bisa butuh beberapa menit)",
+        )
+
+    def _handle_discovery(self, revision_id: int, model: dict[str, Any]) -> None:
+        if not app_state.set_model(self.state, revision_id, model):
+            return
+        meta = model["metadata"]
+        params = meta.get("parameter") or {}
+        param_text = ", ".join(f"{k} = {v}" for k, v in params.items()) or "pengaturan default"
+        self.discovery_status.setText(
+            f"{self.algorithm_combo.currentText()} | parameter: {param_text} | "
+            f"{meta['case_count']:,} case, {meta['event_count']:,} event | "
+            f"waktu discovery: {meta['discovery_seconds']:.3f} detik | PM4Py {meta['pm4py_version']}"
+        )
+        self._run_task("render", lambda: render_petri_net(model, "svg"), "Menggambar Petri net...")
+
+    def _handle_render(self, revision_id: int, svg: bytes) -> None:
+        model = self.state.active_model
+        if model is None:
+            return
+        self.viewer.set_rendered(model, svg)
+        self.status_label.setText("Model siap. Petri net ditampilkan.")
+
+    # ------------------------------------------------------------- evaluasi
+    def on_run_evaluation(self) -> None:
+        if self._busy() or self.state.active_model is None or self.state.active_df is None:
+            return
+        df = self.state.active_df
+        model = self.state.active_model
+        self.state.evaluation = None
+        self.eval_panel.clear()
+        self.eval_status.setText("Sedang mengevaluasi...")
+        self._run_task(
+            "evaluation",
+            lambda: evaluate_model(df, model),
+            "Mengevaluasi model... (pemeriksaan soundness dibatasi 60 detik)",
+        )
+
+    def _handle_evaluation(self, revision_id: int, result: dict[str, Any]) -> None:
+        if not app_state.set_evaluation(self.state, revision_id, result):
+            return
+        self.eval_panel.set_evaluation(result)
+        errors = result.get("errors") or []
+        suffix = f" {len(errors)} pemeriksaan gagal (N/A)." if errors else ""
+        self.eval_status.setText(f"Evaluasi {self.algorithm_combo.currentText()} selesai.{suffix}")
+        self.status_label.setText("Evaluasi selesai.")
 
     # ---------------------------------------------------------- case explorer
     def open_case_in_explorer(self, case_id: str) -> None:
@@ -503,53 +550,84 @@ class MainWindow(QMainWindow):
         self.explorer.open_case(case_id)
 
     # ----------------------------------------------------------------- export
-    def _refresh_export_combo(self) -> None:
-        self.export_combo.clear()
-        for key in ANALYSIS_ORDER:
-            if key in self.results:
-                self.export_combo.addItem(f"Exercise {key}", key)
-
-    def on_export_summary(self) -> None:
-        if not self.results:
-            QMessageBox.information(self, "Belum ada hasil", "Jalankan analisis dulu.")
+    def on_export_statistics(self) -> None:
+        if self.stats is None:
+            QMessageBox.information(self, "Belum ada statistik", "Impor file XES dulu.")
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "Simpan ringkasan CSV", str(Path.home() / "ringkasan_hasil.csv"), "CSV (*.csv)"
+            self, "Simpan statistik CSV", str(Path.home() / "statistik_log.csv"), "CSV (*.csv)"
         )
         if not path:
             return
         try:
-            exporter.export_summary_csv(self.results, path)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Ekspor gagal", f"{type(exc).__name__}: {exc}")
-            return
-        self.status_label.setText(f"Ringkasan diekspor ke {path}")
-
-    def on_export_cases(self) -> None:
-        key = self.export_combo.currentData()
-        if key is None:
-            QMessageBox.information(self, "Belum ada hasil", "Jalankan analisis dulu.")
-            return
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Simpan daftar case CSV",
-            str(Path.home() / f"case_list_{key.replace('.', '_')}.csv"),
-            "CSV (*.csv)",
-        )
-        if not path:
-            return
-        try:
-            written = exporter.export_case_list_csv(key, self.results[key], path) or [path]
+            written = exporter.export_statistics_csv(
+                self.stats,
+                path,
+                dataset=self._dataset_name(),
+                filters=self.state.filter_specs,
+            )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Ekspor gagal", f"{type(exc).__name__}: {exc}")
             return
         self.status_label.setText("Diekspor: " + ", ".join(written))
 
+    def on_export_filter(self) -> None:
+        result = self.last_filter_result
+        if result is None:
+            QMessageBox.information(self, "Belum ada hasil filter", "Terapkan filter dulu.")
+            return
+        include_events = True
+        events = int(result["summary"]["filtered_events"])
+        if events > LARGE_EVENT_EXPORT:
+            answer = QMessageBox.question(
+                self,
+                "Ekspor seluruh event?",
+                f"Hasil filter memuat {events:,} event. File event penuh bisa sangat besar "
+                "(ratusan MB). Sertakan seluruh event dari case yang lolos?\n\n"
+                "Pilih No untuk hanya menulis ringkasan, daftar case, dan evidence.",
+            )
+            include_events = answer == QMessageBox.StandardButton.Yes
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Simpan hasil filter CSV", str(Path.home() / "hasil_filter.csv"), "CSV (*.csv)"
+        )
+        if not path:
+            return
+        try:
+            written = exporter.export_filter_result_csv(
+                result,
+                path,
+                dataset=self._dataset_name(),
+                filters=self.last_filter_chain,
+                include_events=include_events,
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Ekspor gagal", f"{type(exc).__name__}: {exc}")
+            return
+        self.status_label.setText("Diekspor: " + ", ".join(written))
+
+    # ------------------------------------------------------------------- info
+    def on_show_info(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Info dataset dan versi")
+        dialog.resize(860, 620)
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setFont(QFont("Consolas", 10))
+        body = (
+            format_dataset_info(self.loaded)
+            if self.loaded is not None
+            else "Belum ada dataset yang diimpor."
+        )
+        text.setPlainText(body + "\n\n" + build_about_text())
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(text)
+        dialog.exec()
+
     # ------------------------------------------------------------------ close
     def closeEvent(self, event) -> None:  # noqa: N802 (nama Qt)
         if any(t.isRunning() for t in self._threads):
             QMessageBox.information(
-                self, "Masih berjalan", "Tunggu proses impor/analisis selesai sebelum menutup aplikasi."
+                self, "Masih berjalan", "Tunggu proses yang berjalan selesai sebelum menutup aplikasi."
             )
             event.ignore()
             return
