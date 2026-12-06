@@ -371,3 +371,36 @@ def test_empty_schema_without_optional_columns() -> None:
     df_min = build_empty_event_log(include_optional=False)
     res = apply_filter(df_min, {"type": "contains", "activity": "Any"})
     assert res["summary"]["matching_cases"] == 0
+
+
+# Index DataFrame tidak harus unik/urut (mis. hasil pd.concat); hasil harus sama.
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"type": "contains", "activity": "Review"},
+        {"type": "ends_with", "activity": "A"},
+        {"type": "repeated", "activity": "Audit", "min_count": 2, "lifecycle": "start"},
+        {"type": "same_resource", "activity": "Review", "min_count": 2, "lifecycle": "complete"},
+        {"type": "eventually", "activity": "A", "second_activity": "B"},
+    ],
+)
+@pytest.mark.parametrize("index_kind", ["duplicate", "text_reversed"])
+def test_non_unique_or_non_range_index_gives_same_result(
+    synthetic_df: pd.DataFrame, spec: dict, index_kind: str
+) -> None:
+    expected = apply_filter(synthetic_df, spec)
+    df = synthetic_df.copy()
+    if index_kind == "duplicate":
+        df.index = list(range(20)) + list(range(len(df) - 20))
+    else:
+        df.index = [f"e{i}" for i in reversed(range(len(df)))]
+
+    res = apply_filter(df, spec)
+    assert res["case_ids"] == expected["case_ids"]
+    for key in ("evidence", "filtered_df"):
+        pd.testing.assert_frame_equal(
+            res[key].reset_index(drop=True), expected[key].reset_index(drop=True)
+        )
+    # Baris yang dikembalikan tetap membawa index asli df.
+    kept = df[COL_CASE_ID].isin(expected["case_ids"]).to_numpy()
+    assert list(res["filtered_df"].index) == list(df.index[kept])
