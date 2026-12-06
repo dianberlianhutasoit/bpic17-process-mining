@@ -12,28 +12,43 @@ Aplikasi desktop (Python, PM4Py, PySide6) untuk menganalisis event log XES apa p
 | Komponen | Versi yang diuji |
 | --- | --- |
 | OS | Windows 11 |
-| Python | 3.14 (diuji pada 3.14.7 dan 3.14.8) |
+| Python | 3.13.2 untuk audit final; 3.14.7 dan 3.14.8 tercatat pada pengujian tim sebelumnya |
 | PM4Py | 2.7.23.13 |
 | pandas / numpy | 3.1.1 / 2.5.5 |
 | PySide6 | 6.12.0 |
 | Graphviz (program `dot`) | 16.1.2, wajib untuk menggambar Petri net |
-| RAM | 7,7 GB |
+| RAM mesin uji PR #16 | 7,7 GB |
 | Ruang disk | sekitar 1,2 GB untuk virtual environment |
 
-Versi lengkap paket ada di `requirements.txt`. Versi yang sedang terpasang, termasuk jalur `dot`, tampil di tombol **Info dataset & versi**. Versi Python lain belum diuji.
+Versi lengkap paket ada di `requirements.txt`. Versi yang sedang terpasang, termasuk jalur `dot`, tampil di tombol **Info dataset & versi**. Untuk mereproduksi hasil audit final, gunakan Python 3.13.2 dan jalankan `python --version` sebelum membuat `.venv`.
 
 ## Instalasi (PowerShell)
 
 ```powershell
 git clone https://github.com/dianberlianhutasoit/bpic17-process-mining.git
 cd bpic17-process-mining
+git switch --track origin/fix/stage2-finalization
+python --version
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 Perintah di atas memanggil Python di `.venv` secara langsung, jadi environment tidak perlu diaktifkan.
 
-### Graphviz
+## Sinkronisasi clone yang sudah ada
+
+Dari root repository, pastikan `git status --short` kosong. Simpan perubahan lokal sebelum berpindah branch.
+
+```powershell
+git fetch origin
+git switch fix/stage2-finalization
+git pull --ff-only origin fix/stage2-finalization
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Jika branch lokal belum ada, gunakan `git switch --track origin/fix/stage2-finalization` setelah fetch. Buat `.venv` dengan langkah instalasi di atas jika belum tersedia. Jika `--ff-only` menolak pembaruan, periksa commit lokal sebelum melanjutkan. Setelah PR finalisasi digabungkan, versi yang sama dapat diambil dari `stage2/dev` dengan `git switch stage2/dev` dan `git pull --ff-only origin stage2/dev`.
+
+## Graphviz
 
 Paket Python `graphviz` tidak menyertakan program `dot`. Tanpa `dot`, aplikasi tetap berjalan tetapi Petri net tidak bisa digambar dan muncul pesan yang menjelaskannya.
 
@@ -43,7 +58,11 @@ Paket Python `graphviz` tidak menyertakan program `dot`. Tanpa `dot`, aplikasi t
 
 ```powershell
 dot -V
+where.exe dot
+.\.venv\Scripts\python.exe -c "import shutil; print(shutil.which('dot'))"
 ```
+
+Jika PATH permanen belum aktif, jalankan `$env:Path = "C:\Program Files\Graphviz\bin;" + $env:Path` pada terminal yang akan membuka aplikasi atau pytest. Sesuaikan jalurnya dengan lokasi instalasi.
 
 ## Dataset
 
@@ -51,8 +70,8 @@ Dataset tidak disertakan karena ukurannya besar. Simpan di folder `data/` (tidak
 
 | Dataset | Sumber | Dipakai untuk |
 | --- | --- | --- |
-| BPI Challenge 2017 | [4TU.ResearchData](https://data.4tu.nl/articles/dataset/BPI_Challenge_2017/12696884) | Tahap 1 dan regresi Tahap 2. Pengujian: `BPI Challenge 2017.xes.gz`, MD5 `10b37a2f78e870d78406198403ff13d2`, 31.509 case, 1.202.267 event |
-| Sepsis Cases - Event Log | [4TU.ResearchData](https://data.4tu.nl/articles/dataset/Sepsis_Cases_-_Event_Log/12707639) (tautan di Exercise 11.10: http://tinyurl.com/SepsisLog) | Eksperimen discovery dan evaluasi Tahap 2. Pengujian: 1.050 case, 15.214 event |
+| BPI Challenge 2017 | [4TU.ResearchData](https://data.4tu.nl/articles/dataset/BPI_Challenge_2017/12696884) | Tahap 1 dan regresi Tahap 2. Audit final: `BPI_Challenge_2017.xes`, 31.509 case, 1.202.267 event |
+| Sepsis Cases - Event Log | [4TU.ResearchData](https://data.4tu.nl/articles/dataset/Sepsis_Cases_-_Event_Log/12707639) | Eksperimen discovery dan evaluasi Tahap 2. Audit final: `Sepsis Cases - Event Log.xes`, 1.050 case, 15.214 event |
 
 ## Menjalankan aplikasi (Tahap 2)
 
@@ -70,9 +89,11 @@ Toolbar: **Import** (Ctrl+O), **Filter** (tampil atau sembunyikan panel filter d
 | 4. Periksa case | Tab **Cases**: daftar case pada log aktif, pencarian Case ID, dan trace lengkap. Klik dua kali baris di Statistics untuk membukanya di sini |
 | 5. Reset | **Reset filter** mengembalikan log asli. Model dan evaluasi yang bergantung pada log lama ikut dihapus |
 | 6. Discovery | Tab **Discovery**: pilih Alpha Miner atau Inductive Miner (`noise_threshold`, baseline 0,0), lalu **Jalankan discovery**. Waktu dan parameter tampil, lalu Petri net digambar |
-| 7. Petri net | Zoom (tombol atau Ctrl+scroll), **Pas ke layar**, **100%**, dan **Ekspor gambar** ke PNG atau SVG |
-| 8. Evaluasi | Tab **Evaluation**: soundness, fitness, precision, generalization, dan simplicity untuk model yang sedang aktif |
-| 9. Ekspor CSV | Menu **Export** |
+| 7. Petri net | **Perbesar (+)**, **Perkecil (-)** atau Ctrl+scroll, **Pas ke layar**, **100%**, dan **Ekspor gambar (PNG/SVG)...** |
+| 8. Evaluasi | Tab **Evaluation**: klik **Jalankan evaluasi model aktif** untuk menghitung soundness, fitness, precision, generalization, dan simplicity |
+| 9. Ekspor CSV | Menu **Export**, lalu pilih **Ekspor statistik log aktif (CSV)...** atau **Ekspor hasil filter terakhir (CSV)...** |
+
+Cuplikan tambahan panel Statistics tersedia untuk [BPIC17](docs/screenshots/stage2_statistics_bpic17.png) dan [Sepsis](docs/screenshots/stage2_statistics_sepsis.png).
 
 Filter `contains 'IV Antibiotics'` pada Sepsis dan trace case yang dipilih di tab Cases:
 
@@ -99,27 +120,33 @@ Evaluasi model Alpha Miner pada log Sepsis penuh:
 - Filter bersifat per case: seluruh event dari case yang lolos dipertahankan, dan cycle time dihitung dari trace utuh.
 - Filter bisa ditumpuk (AND). Persentase di status bar dihitung terhadap **log asal**.
 - Pilihan aktivitas dan lifecycle diambil dari log yang dimuat. Tipe yang membutuhkan atribut yang tidak ada (misalnya `org:resource`) otomatis dinonaktifkan.
-- Filter yang tidak meloloskan satu case pun tidak mengubah log aktif dan tidak dianggap error.
+- Jika tidak ada case yang lolos, aplikasi menampilkan dialog **Tidak ada case**. Log aktif dan rantai filter sebelumnya tetap berlaku.
 
 ### Discovery dan evaluasi
 
-- Discovery dan evaluasi memakai log aktif yang sama dan preprocessing yang sama. Fungsi PM4Py yang dipanggil: `discover_petri_net_alpha`, `discover_petri_net_inductive`, `check_soundness`, `fitness_token_based_replay`, `precision_token_based_replay`, `generalization_tbr`, dan `simplicity_petri_net`, semua dengan parameter bawaan.
+- Discovery dan evaluasi memakai log aktif yang sama dan preprocessing yang sama. Fungsi PM4Py yang dipanggil: `discover_petri_net_alpha`, `discover_petri_net_inductive`, `check_soundness`, `fitness_token_based_replay`, `precision_token_based_replay`, `generalization_tbr`, dan `simplicity_petri_net`, dengan Alpha memakai parameter bawaan dan Inductive memakai `noise_threshold` yang dipilih. Rentangnya 0,0–1,0 dengan nilai awal 0,0.
 - Metrik yang gagal dihitung tampil sebagai **N/A** beserta penyebabnya, tidak pernah diganti 0.
 - Pemeriksaan soundness dibatasi 60 detik. Bila terlampaui, hasilnya N/A.
-- Mengubah filter atau mengimpor file baru menghapus model dan evaluasi lama.
+- Filter yang berhasil, reset, dan impor file baru menghapus model dan evaluasi lama. Worker berjalan di latar belakang dan `revision_id` mencegah hasil usang tampil.
 
 ## Hasil Sepsis (Exercise 11.10)
 
-Log Sepsis penuh: 1.050 case, 15.214 event. Hasil dari satu eksekusi di Windows 11, Python 3.14.7, PM4Py 2.7.23.13.
+Audit final memakai log Sepsis penuh dan preprocessing yang sama untuk kedua model. Log berisi 1.050 case, 15.214 event, 16 aktivitas, dan mean cycle time 28,4691 hari. Lingkungan uji memakai Python 3.13.2, PM4Py 2.7.23.13, pandas 3.1.1, NumPy 2.5.5, PySide6 6.12.0, dan Graphviz 16.1.2.
 
 | | Alpha Miner | Inductive Miner (noise 0,0) |
 | --- | --- | --- |
-| Waktu discovery | 0,042 detik | 0,618 detik |
+| Parameter | Default | `noise_threshold=0.0` |
+| Waktu discovery | 0,052 detik | 0,606 detik |
+| Place / transisi / arc | 6 / 16 / 34 | 39 / 50 / 116 |
+| Transisi silent | 0 | 34 |
+| Marking awal → akhir | `start` → `end`, satu token | `source` → `sink`, satu token |
 | Soundness | Not Sound | N/A (timeout 60 detik) |
 | Fitness | 0,2659 | 1,0000 |
 | Precision | 0,4426 | 0,2576 |
 | Generalization | 0,9132 | 0,9025 |
 | Simplicity | 0,4783 | 0,6224 |
+
+Pada Inductive Miner, WOFLAN dihentikan setelah 60 detik. Evaluation menampilkan N/A beserta alasan timeout, sementara empat metrik kualitas masih tersedia. Hasil dan prosedur eksperimen tercatat di [laporan pengujian final](docs/stage2_test_report.md) dan [laporan discovery dan evaluasi](docs/stage2_discovery_eval.md).
 
 ## Ekspor CSV
 
@@ -190,29 +217,29 @@ Definisi yang dipakai Tahap 1:
 - Impor BPIC17 memakai memori hingga sekitar 4,3 GB dan butuh sekitar 1,5-4 menit. Jendela bisa tersendat 2-16 detik. Tutup aplikasi lain dan hindari impor ulang bila tidak perlu.
 - Atribut wajib: `case:concept:name`, `concept:name`, `time:timestamp`. `lifecycle:transition` dan `org:resource` opsional, tetapi filter yang bergantung padanya dinonaktifkan bila atributnya tidak ada.
 - Log Sepsis tidak punya `org:resource` (hanya `org:group`), jadi statistik resource kosong dan filter resource tidak tersedia.
-- Pada BPIC17 penuh, discovery Inductive Miner sekitar 80 detik. Evaluasi Alpha Miner di BPIC17 penuh menghasilkan `MemoryError` pada precision, yang tampil sebagai N/A.
+- Pada pengujian tim sebelumnya dengan BPIC17 penuh, discovery Inductive Miner memerlukan sekitar 80 detik dan precision Alpha Miner mengalami `MemoryError`, yang tampil sebagai N/A. Waktu dan penggunaan memori bergantung pada mesin.
 - Soundness dibatasi 60 detik dan bisa berakhir N/A pada model yang besar atau banyak cabang paralel.
 - Petri net membutuhkan Graphviz `dot`. Tanpa itu, tampil pesan kesalahan dan model tetap tersedia untuk evaluasi.
 - 11.22 pada Tahap 1 dihitung pada level case, bukan level offer.
 
 ## Pengujian
 
+Letakkan `BPI_Challenge_2017.xes` dan `Sepsis Cases - Event Log.xes` di `data/` agar tes dataset penuh dijalankan. Untuk file terkompresi, gunakan `BPI_Challenge_2017.xes.gz` atau `BPI Challenge 2017.xes.gz` untuk BPIC17 dan `Sepsis Cases - Event Log.xes.gz` untuk Sepsis. Jalankan dari root repository dan pastikan `dot -V` berhasil di terminal yang sama.
+
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest -q --ignore=tests/test_petri_net_viewer.py
-.\.venv\Scripts\python.exe -m pytest -q tests/test_petri_net_viewer.py
+$env:RUN_BPIC17_FULL = "1"
+$env:RUN_STAGE2_FULL = "1"
+.\.venv\Scripts\python.exe -X faulthandler -m pytest -ra
 ```
 
-Hasil terakhir pada Windows 11, Python 3.14.7, Graphviz 16.1.2:
+Audit final dengan Graphviz dan kedua dataset penuh menghasilkan **381 passed, 0 failed, 0 skipped, 0 xfailed** pada Python 3.13.2. Perbaikan siklus referensi viewer Qt lolos reproduksi teardown **100 siklus** dan regresi dalam suite penuh.
 
-| Perintah | Hasil |
-| --- | --- |
-| Semua tes kecuali `test_petri_net_viewer.py` | 325 passed, 26 skipped |
-| `test_petri_net_viewer.py` dijalankan sendiri | 29 passed |
-
-Temuan yang belum terselesaikan: `pytest` tanpa pengecualian (satu kali jalan penuh) berhenti dengan `Fatal Python error: Aborted` di `test_petri_net_viewer.py::test_set_rendered_uses_worker_output` saat Graphviz terpasang. Tes itu lulus bila dijalankan sendiri atau berpasangan dengan `test_stage2_gui.py` atau `test_integration.py`. Penyebabnya belum diketahui, karena itu dua perintah di atas dijalankan terpisah.
-
-Tes yang dilewati (skipped) memakai dataset penuh dan butuh file di `data/`. Rincian pengujian Tahap 1 ada di [docs/test_report.md](docs/test_report.md), Tahap 2 di [docs/stage2_test_report.md](docs/stage2_test_report.md).
+- [Laporan QA Tahap 2](docs/stage2_test_report.md)
+- [Laporan revisi Tahap 2](docs/stage2_revision_report.md)
+- [Laporan eksperimen discovery dan evaluasi](docs/stage2_discovery_eval.md)
+- [Alur demo lima anggota](docs/stage2_demo_flow.md)
+- [Laporan pengujian Tahap 1](docs/test_report.md)
 
 ## Struktur folder
 

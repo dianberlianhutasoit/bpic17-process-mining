@@ -20,6 +20,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from weakref import ref
 
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QPainter, QWheelEvent
@@ -146,26 +147,30 @@ class _ZoomView(QGraphicsView):
     """QGraphicsView dengan zoom Ctrl+scroll dan geser dengan seret mouse."""
 
     def __init__(self, viewer: PetriNetViewer) -> None:
-        super().__init__()
-        self._viewer = viewer
+        super().__init__(viewer)
+        # Let Qt own the view without a Python cycle that a worker's GC can collect.
+        self._viewer = ref(viewer)
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setBackgroundBrush(Qt.GlobalColor.white)
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 - nama Qt
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        viewer = self._viewer()
+        if viewer is not None and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             if event.angleDelta().y() > 0:
-                self._viewer.zoom_in()
+                viewer.zoom_in()
             elif event.angleDelta().y() < 0:
-                self._viewer.zoom_out()
+                viewer.zoom_out()
             event.accept()
             return
         super().wheelEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - nama Qt
         super().resizeEvent(event)
-        self._viewer._refit_if_auto()
+        viewer = self._viewer()
+        if viewer is not None:
+            viewer._refit_if_auto()
 
 
 class PetriNetViewer(QWidget):

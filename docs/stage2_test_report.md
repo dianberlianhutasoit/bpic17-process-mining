@@ -1,156 +1,61 @@
-# Laporan Pengujian (QA) - Tahap 2
+# Laporan Pengujian Tahap 2
 
-Tanggal uji: 5 Desember 2026. Kode: `stage2/dev` commit `2c42cbe` (PR #9 sampai #12 sudah masuk) ditambah `tests/test_stage2_regression.py`.
+Audit 6 Desember 2026 memakai Windows, Python 3.13.2 (.venv), pytest 9.2.0, PM4Py 2.7.23.13, pandas 3.1.1 dan PySide6 6.12.0. Kedua dataset XES lokal dipakai tanpa perubahan. Graphviz 16.1.2 (20261121.0218) tersedia di `C:\Program Files\Graphviz\bin` dan ditemukan oleh `shutil.which("dot")` dari Python. Render dan tes yang memanggil subprocess Graphviz menggunakan PATH tersebut.
 
-| Lingkungan | Nilai |
-| --- | --- |
-| OS | Windows 11 Home |
-| Python | 3.14.8 |
-| PM4Py / pandas / PySide6 | 2.7.23.13 / 3.1.1 / 6.12.0 |
-| Graphviz | 16.1.2 (`dot` ada di PATH) |
-| Sepsis | `Sepsis Cases - Event Log.xes.gz` dari 4TU.ResearchData, MD5 `b5671166ac71eb20680d3c74616c43d2` |
-| BPIC17 | `BPI Challenge 2017.xes.gz` dari 4TU.ResearchData, MD5 `10b37a2f78e870d78406198403ff13d2` |
+Suite lengkap setelah perbaikan, dengan `RUN_BPIC17_FULL=1` dan `RUN_STAGE2_FULL=1`, selesai dengan **381 passed, 0 failed, 0 skipped, 0 xfailed** dalam 368,63 detik. Ke-14 warning mencakup deprecation dependensi, parsing timestamp pada test input invalid, dan fallback importer PM4Py.
 
-## 1. Ringkasan
+## BPIC 2017
 
-| Pengujian | Hasil |
-| --- | --- |
-| Seluruh test otomatis (`python -m pytest`) | 326 passed, 11 skipped (10 test regression butuh flag di bawah, 1 test BPIC17 loader Tahap 1) |
-| Regression penuh (`RUN_STAGE2_FULL=1`, `RUN_BPIC17_FULL=1`) | `tests/test_stage2_regression.py`: 32 passed (7 menit 9 detik); 7 test impor gagal dan pergantian model ditambahkan sesudahnya dan lulus di mode default |
-| Skenario Sepsis: filter engine dibandingkan hitungan pandas manual | 7 dari 7 sama |
-| Jawaban Tahap 1 (BPIC17) lewat filter generik | 8 dari 8 sama |
-| Kerusakan kode buatan (mutation check) | 10 dari 10 tertangkap oleh `tests/test_stage2_regression.py` (2 mutasi lain ternyata tidak mengubah perilaku) |
-| Uji alur GUI Tahap 2 (`MainWindow`) | Belum, menunggu GUI Tahap 2 di-merge (bagian 7) |
+| Pemeriksaan | Expected | Aktual |
+| --- | ---: | ---: |
+| Case / event | 31.509 / 1.202.267 | 31.509 / 1.202.267 |
+| Mean cycle time (hari) | 21,8996 | 21,8996 |
+| Contains O_Accepted (case, hari) | 17.228 / 18,1343 | 17.228 / 18,1343 |
+| Contains O_Refused (case, hari) | 3.720 / 16,8775 | 3.720 / 16,8775 |
+| Ends with O_Cancelled (case, hari) | 4.436 / 23,5104 | 4.436 / 23,5104 |
+| Repeated fraud complete | 13 | 13 |
+| Same resource fraud complete | 3 | 3 |
+| O_Cancelled eventually O_Accepted | 902 / 2,8627% | 902 / 2,8627% |
 
-Dataset tidak ikut di repository. Test Sepsis jalan otomatis bila file ada di `data/`; bila tidak ada, test itu di-skip, bukan gagal.
+Keenam filter independen memakai log asli. Test ekspor memeriksa ringkasan Accepted dengan denominator 31.509 dan persentase 54,6764%.
 
-## 2. Test per modul
+Run khusus regresi dan statistik dengan kedua dataset penuh selesai dengan **53 passed** dalam 222,44 detik. Fixture regresi BPIC memakai satu impor untuk overview, filter, dan ekspor.
 
-| File | Jumlah test | Isi |
-| --- | ---: | --- |
-| `tests/test_filter_engine.py` | 34 | Lima filter, lifecycle, resource kosong, timestamp sama, denominator, filter berantai |
-| `tests/test_discovery.py` | 19 | Alpha dan Inductive, preprocessing, log tidak valid |
-| `tests/test_evaluation.py` | 15 | Soundness (termasuk timeout), empat metrik, N/A bukan 0 |
-| `tests/test_petri_net_viewer.py` | 29 | Render SVG/PNG, marking, transisi silent, zoom/fit, ekspor gambar, Graphviz tidak ada |
-| `tests/test_case_explorer.py` | 36 | Daftar case dari log aktif, pencarian, urutan trace, atribut opsional |
-| `tests/test_exporter.py` | 41 | Ekspor Tahap 1, statistik log aktif, hasil filter, desimal, UTF-8 |
-| `tests/test_stage2_regression.py` | 39 | Alur log aktif ke semua modul, impor gagal, pergantian model (bagian 3 sampai 5) |
-| Test Tahap 1 lain | 124 | Loader, analisis 11.x, GUI Tahap 1, integrasi Tahap 1 |
+## Sepsis
 
-## 3. Alur log aktif (log sintetis)
+Full log yang sama dan preprocessing yang sama dipakai untuk kedua model. Metadata aktual sama dengan expected, yaitu 1.050 case, 15.214 event, 16 aktivitas, mean cycle time 28,4691 hari. Atribut `org:resource` tidak tersedia.
 
-Pola rantai filter mengikuti `docs/stage2_filter_report.md` bagian 7, yaitu cara GUI mengisi `AppState.active_df`.
+| Pengukuran | Alpha expected | Alpha aktual | Inductive expected | Inductive aktual |
+| --- | --- | --- | --- | --- |
+| Place / transisi / arc | 6 / 16 / 34 | 6 / 16 / 34 | 39 / 50 / 116 | 39 / 50 / 116 |
+| Transisi silent | 0 | 0 | 34 | 34 |
+| Fitness | 0,2659 | 0,2659 | 1,0000 | 1,0000 |
+| Precision | 0,4426 | 0,4426 | 0,2576 | 0,2576 |
+| Generalization | 0,9132 | 0,9132 | 0,9025 | 0,9025 |
+| Simplicity | 0,4783 | 0,4783 | 0,6224 | 0,6224 |
+| Soundness | Not Sound | Not Sound | N/A | N/A (timeout 60 detik) |
 
-| Uji | Expected | Status |
-| --- | --- | --- |
-| `contains` untuk setiap aktivitas di log | Sama dengan hitungan manual; tidak ada nama aktivitas yang di-hard-code | Lulus |
-| Rantai `contains Review` AND `repeated Review >= 2x` | C05, C06, C07; trace utuh (9 event); 21,4286% dari 14 case, 60% dari input | Lulus |
-| Reset filter | `active_df` kembali ke log asli | Lulus |
-| Log aktif yang sama di semua modul | Statistik, Case Explorer, discovery (Alpha dan Inductive), dan ekspor sama-sama 3 case / 9 event | Lulus |
-| Petri net viewer | Semua aktivitas log aktif tampil; `clear()` menghapus gambar | Lulus |
-| Filter tanpa hasil | Case Explorer "0 case", ekspor hanya header, discovery memberi pesan "log kosong" | Lulus |
-| Timestamp sama | C10 (B lalu A) dan C11 (A lalu B) mengikuti urutan XES di filter dan di Case Explorer | Lulus |
-| Log tanpa `org:resource` | `same_resource` ditolak dengan pesan yang menyebut kolomnya; filter lain, Case Explorer, discovery, dan ekspor jalan | Lulus |
-| File XES sintetis | Hasil sama dengan DataFrame yang sama | Lulus |
-| Impor gagal: XES rusak, tanpa `time:timestamp`, bukan `.xes`, file 0 byte | Satu kelas error (`EventLogLoadError`) dengan pesan yang menyebut nama file/atribut; log aktif di Case Explorer dan model di viewer tetap | Lulus |
-| Log tanpa `lifecycle:transition` dan `org:resource` | Termuat dengan peringatan; filter yang butuh lifecycle ditolak dengan pesan; filter lain dan discovery jalan | Lulus |
-| Ganti model Alpha ke Inductive di viewer | Ringkasan dan gambar ikut berganti; gambar lama tidak menumpuk; SVG ekspor Alpha 0 transisi silent, Inductive sesuai jumlah silent | Lulus |
-| Filter berubah setelah discovery | Viewer dikosongkan (ekspor nonaktif), model baru memakai log aktif baru | Lulus |
+Alpha menggunakan parameter default, discovery 0,052 detik, evaluasi 12,26 detik, initial marking `start` dan final marking `end`, masing-masing satu token. Inductive menggunakan `noise_threshold=0.0`, discovery 0,606 detik, evaluasi 93,67 detik, initial marking `source` dan final marking `sink`, masing-masing satu token. WOFLAN dihentikan setelah 60 detik tanpa hasil. Keempat metrik kualitas tetap tersedia.
 
-## 4. Validasi Sepsis
+Graphviz dan Qt merender kedua model. File PNG Alpha 1317 × 927 dan Inductive 3394 × 1335 berhasil dibuka dengan QImage. File SVG Alpha 20.084 byte dan Inductive 60.202 byte lolos parsing XML. Otomasi viewer menjalankan zoom masuk/keluar, fit, penggantian model dan clear. Modul viewer sendiri lulus 29 test, termasuk marking, silent transition, penanganan kegagalan render dan ekspor.
 
-1.050 case, 15.214 event, 16 aktivitas. Semua event ber-lifecycle `complete`. Log ini tidak punya `org:resource` (hanya `org:group`). Mean cycle time 28,4691 hari, median 5,3434 hari.
+## Investigasi abort Qt
 
-### Filter
+Dengan Graphviz aktif, suite awal mengalami `Fatal Python error: Aborted`. Titik abort berpindah antara test viewer dan GUI, sementara modul viewer sendiri lulus 29 test. Traceback pada run gabungan berhenti di `QApplication.processEvents()`, terkadang ketika `TaskWorker` atau `ImportWorker` sedang berjalan. Mempertahankan satu QApplication untuk seluruh suite percobaan juga masih mereproduksi abort.
 
-Expected dihitung ulang dengan pandas biasa (urutkan per case berdasarkan timestamp lalu urutan XES, kemudian periksa kondisi). Setelah itu dibandingkan dengan `apply_filter`. Persentase memakai denominator 1.050 case.
+Reproduksi terisolasi membuka viewer dengan SVG yang valid, menutupnya, membuang referensi terakhir, lalu memanggil `gc.collect()` di thread lain. Kode awal abort pada siklus pertama. `PetriNetViewer` dan `_ZoomView` saling memegang referensi kuat sehingga penghancuran widget bisa tertunda hingga cyclic GC di luar thread GUI. Setelah view memakai referensi balik yang lemah dan parent Qt yang eksplisit, 100 siklus reproduksi lolos dengan viewer terlepas sebelum GC berjalan. Test regresi baru memeriksa pelepasan tersebut setelah viewer berisi model ditutup. Urutan integrasi yang sebelumnya abort selesai dengan **134 passed, 1 skipped** dalam 53,50 detik. Skip itu adalah loader BPIC penuh karena flag belum diaktifkan pada run tersebut.
 
-| Filter | Case | Event | Persentase | Mean cycle time (hari) | Status |
-| --- | ---: | ---: | ---: | ---: | --- |
-| contains `Admission IC` | 110 | 3.544 | 10,4762% | 51,7910 | Sama |
-| ends with `Release A` | 393 | 6.041 | 37,4286% | 6,6646 | Sama |
-| ends with `Return ER` | 291 | 5.332 | 27,7143% | 89,7658 | Sama |
-| repeated `Admission NC` >= 2x (complete) | 313 | 6.223 | 29,8095% | 37,2751 | Sama |
-| eventually `ER Registration` -> `IV Antibiotics` | 821 | 13.291 | 78,1905% | 32,2561 | Sama |
-| eventually `IV Antibiotics` -> `ER Registration` | 2 | 32 | 0,1905% | 30,3485 | Sama |
-| contains `Admission IC` AND ends with `Release A` | 43 dari 110 | - | 4,0952% (39,0909% dari input) | 11,5210 | Sama |
-| same resource (`CRP`) | Ditolak: "Missing required XES column(s): org:resource" | | | | Sesuai |
+## Integrasi GUI
 
-Pasangan `eventually` dibalik untuk memastikan urutan diperiksa (821 case dibanding 2 case).
+Smoke test dengan backend Windows membuka jendela utama dan memeriksa empat tab. Otomasi melalui jendela Windows juga menjalankan import Sepsis dengan worker asli, filter AND hingga 43 case, Cases, reset ke 1.050 case, discovery dan evaluation kedua algoritma pada log penuh, ekspor empat CSV statistik, dan clear saat filter berubah. Tes pytest melengkapi pemeriksaan impor gagal, atribut opsional, hasil kosong, pergantian dataset, serta pembuangan hasil worker dengan revisi lama. Otomasi menyimulasikan pemilihan file. Dialog asli, interaksi operator dan responsivitas dengan perekam layar belum diperiksa secara manual.
 
-### Case Explorer, viewer, dan ekspor
-
-| Uji | Hasil |
-| --- | --- |
-| Case Explorer setelah rantai filter di atas | 43 case, sama dengan `case_ids`; `org:group` muncul setelah "Tampilkan atribut lain"; label menyebut `org:resource` tidak ada |
-| Petri net Inductive | Ke-16 aktivitas tampil di SVG |
-| Ekspor hasil filter dan statistik | Nama filter "contains 'Admission IC' AND ends with 'Release A'"; 43 case dari input 110; denominator 1.050; 4,0952%; mean 11,5210 hari; jumlah event sama dengan log aktif |
-
-### Discovery dan evaluasi
-
-Expected diambil dari `docs/stage2_discovery_eval.md` bagian 3.
-
-| | Alpha Miner | Inductive Miner (`noise_threshold = 0.0`) | Status |
-| --- | --- | --- | --- |
-| Struktur | 6 place, 16 transisi (0 silent), 34 arc | 39 place, 50 transisi (34 silent), 116 arc | Sama |
-| Soundness | Not sound | N/A (WOFLAN tidak selesai dalam batas waktu) | Sama |
-| Fitness | 0,2659 | 1,0000 | Sama |
-| Precision | 0,4426 | 0,2576 | Sama |
-| Generalization | 0,9132 | 0,9025 | Sama |
-| Simplicity | 0,4783 | 0,6224 | Sama |
-
-## 5. Regression BPIC17 (jawaban Tahap 1 lewat filter generik)
-
-| Soal | Filter | Expected (Tahap 1) | Status |
-| --- | --- | --- | --- |
-| 11.7 A dan B | Statistik log asli | 31.509 case, 1.202.267 event, mean 21,8996 hari | Sama |
-| 11.7 C | contains `O_Accepted` | 17.228 case, 18,1343 hari | Sama |
-| 11.7 D | contains `O_Refused` | 3.720 case, 16,8775 hari | Sama |
-| 11.7 E | ends with `O_Cancelled` | 4.436 case, 23,5104 hari | Sama |
-| 11.15 | repeated `W_Assess potential fraud` >= 2x (complete) | 13 case | Sama |
-| 11.18 | same resource, aktivitas yang sama | 3 case | Sama |
-| 11.22 | eventually `O_Cancelled` -> `O_Accepted` | 902 case, 2,8627% | Sama |
-| Ekspor 11.7 C | `export_filter_result_csv` | 17.228 dari 31.509 case, 54,6764%, 18,1343 hari | Sama |
-
-## 6. Performa
-
-| Langkah | Waktu |
-| --- | --- |
-| Impor Sepsis | ~1 detik |
-| Discovery Sepsis (Alpha / Inductive) | 0,04 / 0,2 detik |
-| Evaluasi Sepsis (Alpha / Inductive, soundness timeout 30 detik) | 20 / 83 detik |
-| Ekspor hasil filter Sepsis (4 file) | < 0,1 detik |
-| Impor BPIC17 | 90 sampai 210 detik (tergantung beban laptop) |
-| Ekspor contains `O_Accepted` BPIC17 dengan file event (779.168 event, 166 MB) | ~10 detik |
-| Case Explorer BPIC17: mengetik di pencarian / membuka satu case | ~27 ms / ~38 ms |
-
-## 7. Catatan untuk integrasi GUI
-
-1. **Graphviz wajib untuk Petri net.** Bila `dot` tidak ada, viewer menampilkan pesan berisi cara pasang (graphviz.org dan PATH), bukan crash. README perlu panduan instalasinya.
-2. **Render dan ekspor di worker.** Render Petri net besar dan ekspor file event BPIC17 (~10 detik) sebaiknya di background worker. Viewer menyediakan `render_petri_net(model)` untuk worker dan `set_rendered(model, svg)` untuk thread GUI. `export_filter_result_csv(..., include_events=False)` melewati file event.
-3. **Sepsis tidak punya `org:resource`.** Filter "same resource" sebaiknya dinonaktifkan atau diberi peringatan untuk log seperti ini. Bila tetap dijalankan, engine menolak dengan pesan yang jelas.
-4. **Soundness Inductive di Sepsis = N/A.** Ini kendala WOFLAN (lihat laporan discovery), bukan bug. GUI harus menampilkan N/A beserta alasannya, bukan 0 atau "sound".
-5. **Desimal di Excel lokal Indonesia.** CSV memakai titik desimal (sama seperti Tahap 1). Excel berbahasa Indonesia bisa salah membaca 18.1343. Gunakan Data > From Text/CSV dan pilih locale English, atau buka di LibreOffice/Python.
-
-### Checklist alur GUI (dijalankan setelah GUI Tahap 2 di-merge)
-
-- [ ] Impor Sepsis lewat menu; statistik 1.050 case / 15.214 event.
-- [ ] Pilihan aktivitas di filter berasal dari log (16 aktivitas Sepsis), bukan daftar tetap.
-- [ ] Rantai filter contains `Admission IC` AND ends with `Release A`: 43 case, 4,0952%.
-- [ ] Case Explorer mengikuti filter (43 case); reset filter mengembalikan 1.050 case.
-- [ ] Discovery Alpha dan Inductive di log aktif; viewer menampilkan model; zoom, fit, ekspor PNG/SVG.
-- [ ] Evaluasi tampil; soundness Inductive N/A dengan alasan; GUI tidak membeku.
-- [ ] Filter diganti saat discovery masih jalan: hasil lama tidak ditampilkan (`revision_id`).
-- [ ] Ekspor statistik dan hasil filter dari GUI; isi CSV sama dengan tabel di atas.
-- [ ] Impor BPIC17; jawaban bagian 5 bisa diulang dari menu filter.
-
-## 8. Cara menjalankan
+## Reproduksi
 
 ```powershell
-# semua test (Sepsis ikut bila file ada di data/)
-python -m pytest
-
-# regression lengkap: evaluasi Sepsis (~2 menit) + BPIC17 (impor ~90 detik)
-$env:RUN_STAGE2_FULL = "1"; $env:RUN_BPIC17_FULL = "1"
-python -m pytest tests/test_stage2_regression.py -rs
+$env:Path = "C:\Program Files\Graphviz\bin;" + $env:Path
+dot -V
+$env:RUN_BPIC17_FULL = "1"
+$env:RUN_STAGE2_FULL = "1"
+.\.venv\Scripts\python.exe -X faulthandler -m pytest -ra
+.\.venv\Scripts\python.exe -m src.run_discovery_eval "data/Sepsis Cases - Event Log.xes"
 ```
