@@ -49,6 +49,33 @@ Reproduksi terisolasi membuka viewer dengan SVG yang valid, menutupnya, membuang
 
 Smoke test dengan backend Windows membuka jendela utama dan memeriksa empat tab. Otomasi melalui jendela Windows juga menjalankan import Sepsis dengan worker asli, filter AND hingga 43 case, Cases, reset ke 1.050 case, discovery dan evaluation kedua algoritma pada log penuh, ekspor empat CSV statistik, dan clear saat filter berubah. Tes pytest melengkapi pemeriksaan impor gagal, atribut opsional, hasil kosong, pergantian dataset, serta pembuangan hasil worker dengan revisi lama. Otomasi menyimulasikan pemilihan file. Dialog asli, interaksi operator dan responsivitas dengan perekam layar belum diperiksa secara manual.
 
+### QA end-to-end setelah merge ke main
+
+Alur pengguna diuji ulang pada `main` setelah PR #18 dengan `MainWindow` asli. Langkahnya melalui toolbar, panel filter dan tombol: Import → Statistics → Filter → Cases → Export → Reset → Discovery → Evaluation. Hanya dialog pilih/simpan file dan kotak pesan yang diganti. Alur ini kini menjadi `tests/test_stage2_e2e.py`. Tes Sepsis jalan otomatis bila file tersedia. Evaluasi butuh `RUN_STAGE2_FULL=1`, sedangkan BPIC17 butuh `RUN_BPIC17_FULL=1`.
+
+| Langkah GUI (Sepsis) | Hasil |
+| --- | --- |
+| Import | 1.050 case / 15.214 event; peringatan `org:resource` tidak ada; 16 aktivitas di pilihan filter; filter *same resource* nonaktif |
+| Filter "Mengandung Admission IC" lalu "Berakhir pada Release A" | 110 → 43 case, 4,0952% dari 1.050; status bar dan Statistics ikut berubah |
+| Cases | Daftar = 43 case hasil filter; label filter tampil; trace dibuka utuh, atribut tambahan (`org:group`) bisa ditampilkan |
+| Export (menu) | CSV hasil filter dan statistik memuat dataset, filter, 43 / 1.050 |
+| Reset filter | Kembali ke 1.050 case, hasil filter lama dihapus |
+| Impor file rusak | Pesan error memuat nama file; log Sepsis tetap aktif |
+| Discovery Alpha / Inductive | 6/16/34 dan 39/50 (34 silent)/116; status menampilkan parameter, waktu discovery dan versi PM4Py; zoom, fit, ekspor PNG/SVG |
+| Filter baru / log berubah saat discovery berjalan | Model lama dibersihkan; hasil worker usang dibuang |
+| Evaluation | Inductive: soundness N/A dengan alasan timeout, 4 metrik sesuai tabel Sepsis, event loop tetap berjalan selama evaluasi; Alpha: Not Sound dengan alasan dari PM4Py ("not a worflow net", ejaan asli PM4Py), 4 metrik sesuai |
+
+Untuk BPIC17, kedelapan baris tabel BPIC 2017 diulang lewat GUI: dua baris pertama dari tab Statistics, enam filter lewat panel filter (Tipe filter, Aktivitas, Min. kemunculan, Lifecycle, Terapkan filter), dengan reset di antara filter. Semua angka sama dan tidak ada dialog error. Waktu impor dan filter tidak dicatat sebagai ukuran performa karena pengujian berjalan bersamaan dengan suite lain di mesin yang sama.
+
+QA ini menemukan dua cacat tampilan pada modul milik penguji, dan keduanya sudah diperbaiki:
+
+- **Cases:** judul kolom Case ID terpotong ("…ncept"). Semua kolom kini selebar isinya dan kolom terakhir mengisi sisa ruang. Pembagi panel diubah menjadi 680/620 px agar kelima kolom terlihat tanpa digeser.
+- **Viewer:** bila "Pas ke layar" menghasilkan zoom di bawah batas minimum 5% (net besar di panel kecil), tombol "Perkecil (-)" justru memperbesar ke 5%. Batas zoom sekarang hanya menahan langkah tanpa membalik arah. Perbaikan ini dikunci oleh `test_zoom_never_moves_in_the_wrong_direction`.
+
+Setelah PR #19 (perbaikan index duplikat pada filter) masuk `main`, suite lengkap dengan `RUN_BPIC17_FULL=1` dan `RUN_STAGE2_FULL=1` dijalankan ulang bersama tes e2e dan kedua perbaikan di atas. Hasilnya **399 passed, 0 failed, 0 skipped** dalam 1.567 detik.
+
+Tangkapan layar alur ada di `docs/screenshots/stage2_e2e_*.png`: Cases setelah perbaikan kolom, Discovery Inductive, Evaluation Inductive dan Alpha, serta Statistics BPIC17. `stage2_gui_filter_cases.png` masih memperlihatkan judul kolom yang terpotong sebelum perbaikan.
+
 ## Reproduksi
 
 ```powershell

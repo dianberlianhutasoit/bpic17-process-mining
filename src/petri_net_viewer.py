@@ -295,7 +295,12 @@ class PetriNetViewer(QWidget):
         if not self.has_model():
             return
         current = self.zoom_factor()
-        target = min(max(current * factor, MIN_ZOOM), MAX_ZOOM)
+        # Batas hanya menahan langkah, tidak membalik arah: bila "Pas ke layar"
+        # menghasilkan zoom < MIN_ZOOM (net besar), "Perkecil" tidak boleh memperbesar.
+        if factor >= 1:
+            target = min(current * factor, max(MAX_ZOOM, current))
+        else:
+            target = max(current * factor, min(MIN_ZOOM, current))
         if current > 0:
             self.view.scale(target / current, target / current)
         self._auto_fit = False
