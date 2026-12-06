@@ -221,14 +221,15 @@ def apply_filter(
     act_series = df[COL_ACTIVITY].astype("string").str.strip().fillna("")
     input_cases = int(case_series.nunique())
 
+    # Index posisi (0..n-1), bukan df.index: index df boleh duplikat (mis. hasil
+    # pd.concat), dan baris df selalu diambil kembali lewat posisi (iloc).
     work = pd.DataFrame(
         {
             "_orig_pos": range(len(df)),
             "_case_str": case_series.to_numpy(),
             "_act_str": act_series.to_numpy(),
             "_ts_parsed": ts_parsed.to_numpy(),
-        },
-        index=df.index,
+        }
     )
 
     activity = params["activity"]
@@ -268,7 +269,7 @@ def apply_filter(
         mask = work["_act_str"] == activity
         if lifecycle is not None:
             lc_series = df[COL_LIFECYCLE].astype("string").str.strip().str.lower().fillna("")
-            mask = mask & (lc_series == lifecycle.lower())
+            mask = mask & (lc_series == lifecycle.lower()).to_numpy()
 
         candidates = work.loc[mask]
         if candidates.empty:
@@ -294,13 +295,16 @@ def apply_filter(
         mask = work["_act_str"] == activity
         if lifecycle is not None:
             lc_series = df[COL_LIFECYCLE].astype("string").str.strip().str.lower().fillna("")
-            mask = mask & (lc_series == lifecycle.lower())
+            mask = mask & (lc_series == lifecycle.lower()).to_numpy()
 
         candidates = work.loc[mask].copy()
         if candidates.empty:
             return _build_empty_result(df, filter_type, params, input_cases, original_case_count)
 
-        candidates["_valid_res"] = _normalize_resource_series(df.loc[candidates.index, COL_RESOURCE])
+        resources = df[COL_RESOURCE].iloc[candidates.index.to_numpy()]
+        candidates["_valid_res"] = _normalize_resource_series(
+            resources.set_axis(candidates.index)
+        )
         valid = candidates.loc[candidates["_valid_res"].notna()]
         if valid.empty:
             return _build_empty_result(df, filter_type, params, input_cases, original_case_count)
@@ -388,7 +392,7 @@ def apply_filter(
 
     case_id_set = set(matching_case_ids)
     filtered_mask = work["_case_str"].isin(case_id_set)
-    filtered_df = df.loc[filtered_mask].copy()
+    filtered_df = df.loc[filtered_mask.to_numpy()].copy()
 
     # Compute per_case metrics strictly across the FULL trace of each matching case
     matching_work = work.loc[filtered_mask]
@@ -418,7 +422,7 @@ def apply_filter(
             ]
 
     unique_ev_indices = list(dict.fromkeys(evidence_indices))
-    evidence_df = df.loc[unique_ev_indices].copy()
+    evidence_df = df.iloc[unique_ev_indices].copy()
     evidence_df["evidence_role"] = [evidence_roles[idx] for idx in unique_ev_indices]
 
     matching_cases = len(matching_case_ids)
