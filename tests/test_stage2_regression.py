@@ -47,7 +47,11 @@ from src.petri_net_viewer import PetriNetViewer, describe_model, render_petri_ne
 needs_dot = pytest.mark.skipif(shutil.which("dot") is None, reason="Graphviz (dot) tidak terpasang")
 
 SEPSIS_PATH = Path("data/Sepsis Cases - Event Log.xes.gz")
-BPIC_PATHS = (Path("data/BPI Challenge 2017.xes.gz"), Path("data/BPI_Challenge_2017.xes.gz"))
+BPIC_PATHS = (
+    Path("data/BPI Challenge 2017.xes.gz"),
+    Path("data/BPI_Challenge_2017.xes.gz"),
+    Path("data/BPI_Challenge_2017.xes"),
+)
 
 
 # ------------------------------------------------------------------ helper
