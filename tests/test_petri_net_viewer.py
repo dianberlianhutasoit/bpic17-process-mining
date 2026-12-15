@@ -340,3 +340,20 @@ def test_export_error_is_shown(viewer, tmp_path, monkeypatch, dialogs) -> None:
     viewer.btn_export.click()
     assert dialogs[-1][0] == "critical"
     assert "terkunci.png" in dialogs[-1][2]
+
+
+def test_export_png_falls_back_to_svg_when_dot_lacks_png(viewer, tmp_path, monkeypatch) -> None:
+    svg = (
+        b"<?xml version='1.0' encoding='UTF-8'?>"
+        b"<svg xmlns='http://www.w3.org/2000/svg' width='120pt' height='60pt'>"
+        b"<rect width='120' height='60' fill='white'/>"
+        b"<text x='20' y='35'>Leucocytes</text></svg>"
+    )
+    viewer.set_rendered(build_model(), svg)
+
+    def fail_png(_model, fmt="svg"):
+        raise PetriNetRenderError('Format: "png" not recognized')
+
+    monkeypatch.setattr(pnv, "render_petri_net", fail_png)
+    saved = viewer.export_image(tmp_path / "fallback.png")
+    assert saved.read_bytes().startswith(PNG_SIGNATURE)

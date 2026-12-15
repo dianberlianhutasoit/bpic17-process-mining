@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import Any
 from weakref import ref
 
-from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QPainter, QWheelEvent
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
+from PySide6.QtGui import QImage, QPainter, QWheelEvent
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
@@ -56,6 +56,7 @@ GRAPHVIZ_MISSING = (
 MIN_ZOOM = 0.05
 MAX_ZOOM = 20.0
 ZOOM_STEP = 1.25
+MAX_PNG_DIMENSION = 8192
 
 
 class PetriNetRenderError(RuntimeError):
@@ -109,6 +110,50 @@ def render_petri_net(model: Mapping[str, Any], fmt: str = "svg") -> bytes:
         ) from exc
     if not data:
         raise PetriNetRenderError("Petri net gagal digambar: Graphviz tidak menghasilkan output.")
+    return data
+
+
+def _svg_to_png(svg: bytes, renderer: QSvgRenderer | None = None) -> bytes:
+    """Rasterisasi SVG Petri net yang sudah dirender menjadi byte PNG via Qt."""
+    svg_renderer = (
+        renderer if renderer is not None and renderer.isValid() else QSvgRenderer(QByteArray(svg))
+    )
+    if not svg_renderer.isValid():
+        raise PetriNetRenderError("Petri net gagal diekspor: hasil render SVG tidak valid.")
+    size = svg_renderer.defaultSize()
+    if not size.isValid() or size.width() <= 0 or size.height() <= 0:
+        size = svg_renderer.viewBoxF().size().toSize()
+    if size.width() <= 0 or size.height() <= 0:
+        raise PetriNetRenderError("Petri net gagal diekspor: ukuran gambar SVG kosong.")
+
+    max_side = max(size.width(), size.height())
+    if max_side * 2 <= MAX_PNG_DIMENSION:
+        target_size = size * 2
+    elif max_side > MAX_PNG_DIMENSION:
+        scale = MAX_PNG_DIMENSION / max_side
+        target_size = QSize(
+            max(1, round(size.width() * scale)), max(1, round(size.height() * scale))
+        )
+    else:
+        target_size = size
+
+    image = QImage(target_size, QImage.Format.Format_ARGB32)
+    if image.isNull():
+        raise PetriNetRenderError("Petri net gagal diekspor: tidak cukup memori untuk gambar PNG.")
+    image.fill(Qt.GlobalColor.white)
+    painter = QPainter(image)
+    painter.setRenderHints(
+        QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+    )
+    svg_renderer.render(painter)
+    painter.end()
+
+    buf = QBuffer()
+    if not buf.open(QIODevice.OpenModeFlag.WriteOnly) or not image.save(buf, "PNG"):
+        raise PetriNetRenderError("Petri net gagal diekspor ke format PNG.")
+    data = bytes(buf.data())
+    if not data:
+        raise PetriNetRenderError("Petri net gagal diekspor: output PNG kosong.")
     return data
 
 
@@ -345,7 +390,15 @@ class PetriNetViewer(QWidget):
             raise PetriNetRenderError(
                 f"Ekstensi '{target.suffix or '(kosong)'}' tidak didukung. Gunakan .png atau .svg."
             )
-        data = self._svg if fmt == "svg" and self._svg else render_petri_net(self._model, fmt)
+        if fmt == "svg":
+            data = self._svg if self._svg else render_petri_net(self._model, "svg")
+        else:
+            try:
+                data = render_petri_net(self._model, "png")
+            except PetriNetRenderError:
+                if not self._svg:
+                    raise
+                data = _svg_to_png(self._svg, self._renderer)
         try:
             target.write_bytes(data)
         except PermissionError as exc:
