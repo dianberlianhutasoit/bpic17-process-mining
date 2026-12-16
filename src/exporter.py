@@ -16,11 +16,15 @@ Tahap 2 (general purpose, untuk log apa pun):
 Setiap file Tahap 2 membawa kolom ``dataset`` dan ``filter`` sehingga satu file
 yang dibuka sendirian tetap jelas asalnya. Durasi selalu dalam hari dan angka
 desimal ditulis dengan 4 angka di belakang titik.
+
+UAS (sublog XES, mis. BPIC2012_A.xes):
+    export_xes(df, path) -> str
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -242,12 +246,30 @@ FILTER_SUMMARY_COLUMNS = [
 ]
 
 
+TIME_MODES = {
+    "starts_in": "dimulai",
+    "ends_in": "berakhir",
+    "contained": "seluruhnya",
+    "intersecting": "beririsan",
+}
+
+
 def describe_filter(spec: Mapping[str, Any]) -> str:
-    """Nama filter yang bisa dibaca orang, mis. ``contains 'Review'``."""
+    """Nama filter yang bisa dibaca orang, mis. ``contains 'Review'``.
+
+    Filter tingkat case dengan ``negate: true`` diberi awalan ``NOT``.
+    """
+    text = _describe_filter_body(spec)
+    return f"NOT {text}" if spec.get("negate") else text
+
+
+def _describe_filter_body(spec: Mapping[str, Any]) -> str:
     kind = spec.get("type") or spec.get("filter_type")
     activity = spec.get("activity")
     if kind == "contains":
         return f"contains '{activity}'"
+    if kind == "starts_with":
+        return f"starts with '{activity}'"
     if kind == "ends_with":
         return f"ends with '{activity}'"
     if kind == "eventually":
@@ -257,7 +279,45 @@ def describe_filter(spec: Mapping[str, Any]) -> str:
         scope = f"lifecycle {lifecycle}" if lifecycle else "semua lifecycle"
         who = " oleh resource yang sama" if kind == "same_resource" else ""
         return f"{kind} '{activity}' >= {spec.get('min_count', 2)}x{who} ({scope})"
+    if kind == "event_activity":
+        if spec.get("prefix") is not None:
+            return f"hanya event aktivitas berawalan '{spec['prefix']}'"
+        return f"hanya event aktivitas {_quoted(spec.get('activities'))}"
+    if kind == "event_lifecycle":
+        return f"hanya event lifecycle {_quoted(spec.get('values'))}"
+    if kind == "case_attribute":
+        return _describe_case_attribute(spec)
+    if kind == "time_range":
+        mode = spec.get("mode")
+        verb = TIME_MODES.get(mode, str(mode))
+        return f"case {verb} {spec.get('start')} s.d. {spec.get('end')} (zona waktu asli)"
+    if kind == "variant_top":
+        return f"top {spec.get('k')} variant"
     return str(dict(spec))
+
+
+def _quoted(values: Any) -> str:
+    items = [values] if isinstance(values, str) else list(values or [])
+    return ", ".join(f"'{value}'" for value in items)
+
+
+def _number(value: Any) -> str:
+    """10000.0 -> '10000', 12.5 -> '12.5' (tanpa notasi ilmiah)."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _describe_case_attribute(spec: Mapping[str, Any]) -> str:
+    name = spec.get("attribute")
+    if spec.get("values") is not None:
+        return f"{name} = {_quoted(spec['values'])}"
+    low, high = spec.get("min"), spec.get("max")
+    if low is not None and high is not None:
+        return f"{name} {_number(low)}..{_number(high)} (inklusif)"
+    if low is not None:
+        return f"{name} >= {_number(low)}"
+    return f"{name} <= {_number(high)}"
 
 
 def describe_filters(specs: Sequence[Mapping[str, Any]]) -> str:
@@ -365,6 +425,62 @@ def export_filter_result_csv(
         _write_csv(_with_context(_event_table(result.get("filtered_df")), context), events_path)
         written.append(str(events_path))
     return written
+
+
+# ---------------------------------------------------------------- ekspor XES
+XES_SUFFIXES = (".xes", ".xes.gz")
+# Offset zona waktu asli per event dari loader (kontrak UAS). Dipakai untuk menulis
+# timestamp dalam zona waktu aslinya, bukan ditulis sebagai atribut tersendiri.
+UTC_OFFSET_COLUMN = "time:utc_offset_minutes"
+
+
+def export_xes(df: pd.DataFrame, path: str | Path) -> str:
+    """Simpan log aktif sebagai XES (``.xes`` atau ``.xes.gz``, gzip otomatis).
+
+    Semua atribut case (``case:*``) dan event ditulis apa adanya; kolom internal
+    (berawalan ``_``) dibuang. Urutan event per case mengikuti ``df`` sehingga
+    pemutus seri timestamp tetap sama saat file diimpor ulang. Bila ``df`` punya
+    kolom ``time:utc_offset_minutes``, timestamp ditulis dalam zona waktu aslinya
+    (mis. ``2011-11-01T01:10:00+01:00``); tanpa kolom itu ditulis dalam UTC.
+    """
+    target = Path(path)
+    if not target.name.lower().endswith(XES_SUFFIXES):
+        raise ValueError(
+            f"Nama file '{target.name}' harus berakhiran .xes atau .xes.gz."
+        )
+    if df is None or df.empty:
+        raise ValueError("Log aktif kosong; tidak ada event yang bisa diekspor.")
+    missing = [col for col in (COL_CASE_ID, COL_ACTIVITY, COL_TIMESTAMP) if col not in df.columns]
+    if missing:
+        raise ValueError(f"Kolom wajib tidak ada: {', '.join(missing)}.")
+
+    import pm4py  # impor lambat: modul ekspor CSV tidak butuh PM4Py
+
+    frame = df[[col for col in df.columns if not str(col).startswith("_")]].copy()
+    frame[COL_CASE_ID] = frame[COL_CASE_ID].astype(str)
+    if not pd.api.types.is_datetime64_any_dtype(frame[COL_TIMESTAMP]):
+        # Kontrak membolehkan timestamp berupa teks ISO-8601; PM4Py butuh tipe tanggal.
+        try:
+            frame[COL_TIMESTAMP] = pd.to_datetime(frame[COL_TIMESTAMP], utc=True, format="ISO8601")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Kolom {COL_TIMESTAMP} tidak bisa dibaca sebagai tanggal: {exc}") from exc
+    log = pm4py.convert_to_event_log(frame, case_id_key=COL_CASE_ID)
+    if UTC_OFFSET_COLUMN in frame.columns:
+        # Offset dibawa sebagai atribut event selama konversi (tidak bergantung pada
+        # urutan), lalu dilepas dan dipakai untuk mengubah zona waktu timestamp.
+        for trace in log:
+            for event in trace:
+                if UTC_OFFSET_COLUMN not in event:
+                    continue
+                minutes = event[UTC_OFFSET_COLUMN]
+                del event[UTC_OFFSET_COLUMN]
+                if minutes is None or pd.isna(minutes):
+                    continue
+                event[COL_TIMESTAMP] = event[COL_TIMESTAMP].astimezone(
+                    timezone(timedelta(minutes=int(minutes)))
+                )
+    pm4py.write_xes(log, str(target), case_id_key=COL_CASE_ID, show_progress_bar=False)
+    return str(target)
 
 
 def _format_value(value: Any) -> Any:

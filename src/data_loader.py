@@ -10,14 +10,20 @@ re-reading the file.
 
 from __future__ import annotations
 
+import gzip
 import inspect
 import platform
+import re
 import time
+import xml.etree.ElementTree as stdlib_et
+from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from src.constants import (
@@ -28,6 +34,7 @@ from src.constants import (
     COL_TIMESTAMP,
     DEFAULT_MISSING_RESOURCE_TOKENS,
 )
+from src.contracts import COL_UTC_OFFSET_MINUTES
 
 REQUIRED_COLUMNS: tuple[str, ...] = (
     COL_CASE_ID,
@@ -38,6 +45,21 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
 OPTIONAL_KEY_COLUMNS: tuple[str, ...] = (
     COL_LIFECYCLE,
     COL_RESOURCE,
+)
+
+# Internal helper column storing each event's original XES UTC offset in minutes
+# while keeping `time:timestamp` strictly in UTC for cross-module compatibility.
+INTERNAL_COLUMNS: frozenset[str] = frozenset({COL_UTC_OFFSET_MINUTES})
+
+CASE_ATTR_TYPE_NUMERIC: str = "numeric"
+CASE_ATTR_TYPE_TEXT: str = "text"
+
+_ISO_TZ_RE: re.Pattern[str] = re.compile(
+    r"[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)$"
+)
+_ZERO_PADDED_INT_RE: re.Pattern[str] = re.compile(r"^[+-]?0\d+$")
+_NON_FINITE_TOKENS: frozenset[str] = frozenset(
+    {"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 )
 
 SUPPORTED_XES_EXTENSIONS: tuple[str, ...] = (".xes", ".xes.gz")
@@ -232,6 +254,318 @@ def _coerce_to_dataframe(log: Any, *, copy: bool = True) -> pd.DataFrame:
     return df.copy() if copy else df
 
 
+def parse_iso_offset_minutes(value: Any) -> int:
+    """Extract UTC offset in integer minutes from an ISO-8601 string or datetime.
+
+    Examples
+    --------
+    - ``"2011-11-01T00:30:00.000+01:00"`` -> ``60``
+    - ``"2011-10-29T01:30:00.000+02:00"`` -> ``120``
+    - ``"2011-11-01T00:30:00-05:30"``     -> ``-330``
+    - ``"2011-11-01T00:30:00Z"``          -> ``0``
+    - Naive timestamp without offset       -> ``0``
+    """
+    if value is None:
+        return 0
+    if isinstance(value, (datetime, pd.Timestamp)):
+        if pd.isna(value):
+            return 0
+        off = value.utcoffset()
+        return int(round(off.total_seconds() / 60.0)) if off is not None else 0
+    try:
+        if not isinstance(value, str) and pd.isna(value):
+            return 0
+    except (TypeError, ValueError):
+        pass
+
+    text = str(value).strip()
+    if not text:
+        return 0
+    match = _ISO_TZ_RE.search(text)
+    if match is None or match.group(1) is not None:
+        return 0
+    sign = 1 if match.group(2) == "+" else -1
+    hours = int(match.group(3))
+    minutes = int(match.group(4)) if match.group(4) else 0
+    total_minutes = sign * (hours * 60 + minutes)
+    if total_minutes < -1439 or total_minutes > 1439:
+        raise EventLogValidationError(
+            f"Offset zona waktu tidak valid ({total_minutes} menit) pada timestamp '{text}'. "
+            "Nilai harus berada antara -1439 dan 1439 menit."
+        )
+    return total_minutes
+
+
+def _extract_utc_offset_minutes_from_series(series: pd.Series) -> pd.Series:
+    """Extract per-row original UTC offsets (in integer minutes) from a timestamp Series."""
+    if series.empty:
+        return pd.Series(dtype="int64", index=series.index)
+
+    if isinstance(series.dtype, pd.DatetimeTZDtype):
+        local_naive = series.dt.tz_localize(None)
+        utc_naive = series.dt.tz_convert("UTC").dt.tz_localize(None)
+        mins = (local_naive - utc_naive).dt.total_seconds() / 60.0
+        return mins.where(mins.between(-1439, 1439) & (mins % 1 == 0)).astype("Int64")
+
+    offsets = [_known_utc_offset(value) for value in series]
+    return pd.Series(offsets, index=series.index, dtype="Int64")
+
+
+def _known_utc_offset(value: Any) -> int | None:
+    """Return an explicit whole-minute offset, including zero for explicit UTC."""
+    if isinstance(value, datetime) and not pd.isna(value):
+        offset = value.utcoffset()
+        if offset is not None:
+            seconds = offset.total_seconds()
+            if seconds % 60 == 0:
+                return int(seconds // 60)
+    elif isinstance(value, str) and _ISO_TZ_RE.search(value.strip()):
+        return parse_iso_offset_minutes(value)
+    return None
+
+
+def _extract_xes_event_utc_offsets(
+    file_path: Path, df: pd.DataFrame
+) -> tuple[np.ndarray, np.ndarray]:
+    """Match XML events by identity. Return offsets by PM4Py row and the XES row order."""
+    try:
+        from lxml import etree as xml_et  # type: ignore[import-not-found]
+    except ImportError:
+        xml_et = stdlib_et  # type: ignore[assignment]
+
+    opener = gzip.open if file_path.name.lower().endswith(".gz") else open
+    offsets = np.full(len(df), np.nan)
+    source_order = np.empty(len(df), dtype=np.intp)
+    case_ids = df[COL_CASE_ID].astype("string").str.strip()
+    positions_by_case = df.groupby(case_ids, sort=False).indices
+    timestamps = _parse_timestamps_utc(df[COL_TIMESTAMP]).array
+    activities = df[COL_ACTIVITY].astype("string").str.strip().array
+    lifecycle = df[COL_LIFECYCLE].astype("string").array if COL_LIFECYCLE in df else None
+    resources = df[COL_RESOURCE].astype("string").array if COL_RESOURCE in df else None
+    cursor = 0
+
+    def fields(element):
+        return {child.get("key"): child.get("value") for child in element if child.get("key")}
+
+    def optional_value(column, pos):
+        return None if column is None or pd.isna(column[pos]) else column[pos]
+
+    with opener(file_path, "rb") as fh:
+        for _, trace in xml_et.iterparse(fh, events=("end",)):
+            if not isinstance(trace.tag, str) or trace.tag.rsplit("}", 1)[-1] != "trace":
+                continue
+            case_id = (fields(trace).get(COL_ACTIVITY) or "").strip()
+            events = [child for child in trace if isinstance(child.tag, str)
+                      and child.tag.rsplit("}", 1)[-1] == "event"]
+            trace.clear()
+            if not events:
+                continue
+            positions = positions_by_case.pop(case_id, ())
+            if len(positions) != len(events):
+                raise ValueError(f"Jumlah event pada case {case_id!r} berbeda antara XES dan PM4Py.")
+
+            by_identity = defaultdict(deque)
+            for pos in positions:
+                identity = (timestamps[pos], activities[pos], optional_value(lifecycle, pos),
+                            optional_value(resources, pos))
+                by_identity[identity].append(pos)
+
+            matched = []
+            original_offsets = {}
+            ambiguous = set()
+            for event in events:
+                attr = fields(event)
+                stamp = attr.get(COL_TIMESTAMP)
+                utc = pd.Timestamp(stamp)
+                if pd.isna(utc):
+                    raise ValueError(f"Timestamp event pada case {case_id!r} tidak tersedia.")
+                utc = utc.tz_localize("UTC") if utc.tzinfo is None else utc.tz_convert("UTC")
+                identity = (utc, (attr.get(COL_ACTIVITY) or "").strip(),
+                            attr.get(COL_LIFECYCLE), attr.get(COL_RESOURCE))
+                if not by_identity[identity]:
+                    raise ValueError(f"Identitas event pada case {case_id!r} berbeda antara XES dan PM4Py.")
+                offset = _known_utc_offset(stamp)
+                if original_offsets.setdefault(identity, offset) != offset:
+                    ambiguous.add(identity)
+                matched.append((identity, by_identity[identity].popleft()))
+
+            for identity, pos in matched:
+                offset = original_offsets[identity]
+                if identity not in ambiguous and offset is not None:
+                    offsets[pos] = offset
+                source_order[cursor] = pos
+                cursor += 1
+    if positions_by_case or cursor != len(df):
+        raise ValueError("Tidak semua event PM4Py memiliki pasangan dalam XES.")
+    return offsets, source_order
+
+
+def get_event_local_timestamps(df: pd.DataFrame) -> pd.Series:
+    """Compute timezone-naive local wall-clock timestamps in each event's original timezone.
+
+    Uses ``df["time:utc_offset_minutes"]`` alongside UTC ``df["time:timestamp"]``
+    when available, or extracts per-event offsets directly from ``df["time:timestamp"]``.
+    An unknown offset produces ``NaT``.
+    ``df`` and ``df["time:timestamp"]`` are never mutated.
+    """
+    if COL_TIMESTAMP not in df.columns:
+        raise EventLogValidationError(
+            f"Kolom wajib '{COL_TIMESTAMP}' tidak ditemukan pada DataFrame."
+        )
+    if df.empty:
+        return pd.Series(dtype="datetime64[ns]", index=df.index)
+
+    if COL_UTC_OFFSET_MINUTES in df.columns:
+        offsets = pd.to_numeric(df[COL_UTC_OFFSET_MINUTES], errors="coerce")
+        offsets = offsets.where(offsets.between(-1439, 1439) & (offsets % 1 == 0))
+    else:
+        offsets = _extract_utc_offset_minutes_from_series(df[COL_TIMESTAMP])
+
+    utc_ts = _parse_timestamps_utc(df[COL_TIMESTAMP])
+    if utc_ts.isna().any():
+        bad_count = int(utc_ts.isna().sum())
+        raise EventLogValidationError(
+            f"Terdapat {bad_count:,} event dengan nilai '{COL_TIMESTAMP}' tidak valid."
+        )
+    utc_wall = utc_ts.dt.tz_localize(None)
+    offset_delta = pd.to_timedelta(offsets.astype("float64"), unit="m")
+    return utc_wall + offset_delta.dt.as_unit(utc_ts.dtype.unit)
+
+
+def _try_convert_case_series_to_numeric(series: pd.Series) -> tuple[pd.Series, bool]:
+    """Convert a case attribute Series to numeric if and only if all non-null values are valid numbers."""
+    if pd.api.types.is_bool_dtype(series) or pd.api.types.is_datetime64_any_dtype(series):
+        return series, False
+
+    if pd.api.types.is_numeric_dtype(series):
+        if isinstance(series.dtype, pd.api.extensions.ExtensionDtype):
+            if pd.api.types.is_integer_dtype(series.dtype) and not series.isna().any():
+                return series.astype("int64"), True
+            return series.astype("float64"), True
+        return series, True
+
+    non_null_mask = series.notna()
+    if not non_null_mask.any():
+        return series, False
+
+    non_null_str = series.loc[non_null_mask].astype("string").str.strip()
+    if (
+        non_null_str.eq("").any()
+        or non_null_str.str.lower().isin(_NON_FINITE_TOKENS).any()
+        or non_null_str.str.match(_ZERO_PADDED_INT_RE).fillna(False).any()
+    ):
+        return series, False
+
+    parsed_num = pd.to_numeric(non_null_str, errors="coerce")
+    if parsed_num.isna().any():
+        return series, False
+
+    float_vals = parsed_num.to_numpy(dtype="float64")
+    if not np.isfinite(float_vals).all():
+        return series, False
+
+    is_exact_int = bool(
+        np.all(np.floor(float_vals) == float_vals)
+        and np.all(float_vals >= float(np.iinfo(np.int64).min))
+        and np.all(float_vals <= float(np.iinfo(np.int64).max))
+    )
+    if non_null_mask.all() and is_exact_int:
+        return pd.Series(float_vals.astype("int64"), index=series.index, name=series.name), True
+
+    out = pd.Series(np.nan, index=series.index, dtype="float64", name=series.name)
+    out.loc[non_null_mask] = float_vals
+    return out, True
+
+
+def normalize_case_attributes(df: pd.DataFrame, *, copy: bool = True) -> pd.DataFrame:
+    """Convert numeric-valued text `case:*` attributes (excluding `case:concept:name`) to numbers."""
+    target = df.copy() if copy else df
+    if target.empty:
+        return target
+    for col in list(target.columns):
+        col_name = str(col)
+        if (
+            not col_name.startswith("case:")
+            or col_name == COL_CASE_ID
+            or col_name in INTERNAL_COLUMNS
+        ):
+            continue
+        converted, is_num = _try_convert_case_series_to_numeric(target[col])
+        if is_num:
+            target[col] = converted
+    return target
+
+
+def inspect_case_attributes(
+    df: pd.DataFrame,
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Inspect all `case:*` columns and classify each as ``'numeric'`` or ``'text'``."""
+    types_map: dict[str, str] = {}
+    details: list[dict[str, Any]] = []
+
+    for col in df.columns:
+        col_name = str(col)
+        if not col_name.startswith("case:") or col_name in INTERNAL_COLUMNS:
+            continue
+        series = df[col]
+        is_case_id = col_name == COL_CASE_ID
+        if is_case_id:
+            converted, is_num = series, False
+        else:
+            converted, is_num = _try_convert_case_series_to_numeric(series)
+
+        kind = CASE_ATTR_TYPE_NUMERIC if is_num else CASE_ATTR_TYPE_TEXT
+        label_id = "angka" if is_num else "teks"
+        types_map[col_name] = kind
+
+        non_null_cnt = int(converted.notna().sum()) if len(df) > 0 else 0
+        unique_cnt = int(converted.nunique(dropna=True)) if len(df) > 0 else 0
+        min_val: int | float | None = None
+        max_val: int | float | None = None
+        values_list: list[str] = []
+
+        if is_num and non_null_cnt > 0:
+            raw_min = converted.min(skipna=True)
+            raw_max = converted.max(skipna=True)
+            if pd.api.types.is_integer_dtype(converted.dtype):
+                min_val = int(raw_min)
+                max_val = int(raw_max)
+            else:
+                min_val = float(raw_min)
+                max_val = float(raw_max)
+        elif not is_num and not is_case_id and non_null_cnt > 0:
+            s_clean = series.dropna().astype("string").str.strip()
+            s_clean = s_clean.loc[s_clean.ne("")]
+            values_list = sorted(str(v) for v in s_clean.unique().tolist())
+
+        details.append(
+            {
+                "attribute": col_name,
+                "type": kind,
+                "type_label": label_id,
+                "is_numeric": is_num,
+                "is_case_id": is_case_id,
+                "dtype": str(converted.dtype),
+                "non_null_count": non_null_cnt,
+                "unique_count": unique_cnt,
+                "min": min_val,
+                "max": max_val,
+                "values": values_list,
+            }
+        )
+
+    return types_map, details
+
+
+def get_lifecycle_values(df: pd.DataFrame) -> list[str]:
+    """Return sorted unique non-empty `lifecycle:transition` values present in `df`."""
+    if COL_LIFECYCLE not in df.columns or df.empty:
+        return []
+    lc_str = df[COL_LIFECYCLE].astype("string").str.strip()
+    valid_mask = df[COL_LIFECYCLE].notna() & lc_str.ne("")
+    return sorted(str(v) for v in lc_str.loc[valid_mask].unique().tolist())
+
+
 def _parse_timestamps_utc(series: pd.Series) -> pd.Series:
     """Parse event timestamps to timezone-aware UTC datetime64, preserving NaT on errors."""
     if isinstance(series.dtype, pd.DatetimeTZDtype):
@@ -262,11 +596,22 @@ def _parse_timestamps_utc(series: pd.Series) -> pd.Series:
 
 
 def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
-    """Inspect all columns, required/optional flags, lifecycle values, and resources."""
+    """Inspect all columns, required/optional flags, case attribute types, lifecycle, and resources."""
     warnings: list[str] = []
-    all_columns = [str(col) for col in df.columns]
+    has_timezone_offset = COL_UTC_OFFSET_MINUTES in df.columns
+    if has_timezone_offset:
+        unknown_offsets = int(df[COL_UTC_OFFSET_MINUTES].isna().sum())
+        has_timezone_offset = unknown_offsets == 0
+        if unknown_offsets:
+            warnings.append(
+                f"Offset zona waktu asli tidak dapat dipastikan untuk {unknown_offsets:,} event."
+            )
+    raw_columns = [str(col) for col in df.columns]
+    internal_columns = [col for col in raw_columns if col in INTERNAL_COLUMNS]
+    all_columns = [col for col in raw_columns if col not in INTERNAL_COLUMNS]
     case_attributes = [col for col in all_columns if col.startswith("case:")]
     event_attributes = [col for col in all_columns if not col.startswith("case:")]
+    case_attribute_types, case_attribute_details = inspect_case_attributes(df)
 
     required_present = {col: (col in df.columns) for col in REQUIRED_COLUMNS}
     optional_present = {col: (col in df.columns) for col in OPTIONAL_KEY_COLUMNS}
@@ -325,7 +670,11 @@ def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
     attributes_info: dict[str, Any] = {
         "all_columns": all_columns,
         "column_count": len(all_columns),
+        "internal_columns": internal_columns,
+        "has_timezone_offset": has_timezone_offset,
         "case_attributes": case_attributes,
+        "case_attribute_types": case_attribute_types,
+        "case_attribute_details": case_attribute_details,
         "event_attributes": event_attributes,
         "required_present": required_present,
         "optional_present": optional_present,
@@ -369,6 +718,7 @@ def validate_event_log(
     normalize_timestamps: bool = True,
     sort_events: bool = False,
     copy: bool = True,
+    allow_unknown_offsets: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any], list[str]]:
     """Validate an event log DataFrame or PM4Py EventLog.
 
@@ -387,6 +737,9 @@ def validate_event_log(
         deterministic tie-breaker.
     copy : bool, default True
         Work on a defensive copy of the input DataFrame (never mutates caller log).
+    allow_unknown_offsets : bool, default False
+        Allow missing values in the offset column when the file importer cannot
+        verify the original offsets.
 
     Returns
     -------
@@ -413,6 +766,8 @@ def validate_event_log(
 
         if len(df.columns) == 0:
             df = pd.DataFrame(columns=list(REQUIRED_COLUMNS))
+        if normalize_timestamps and COL_UTC_OFFSET_MINUTES not in df.columns:
+            df[COL_UTC_OFFSET_MINUTES] = pd.Series(dtype="int64")
         attributes_info, warnings = _inspect_attributes(df)
         warnings.insert(0, "Event log kosong (0 case, 0 event).")
         return df, attributes_info, warnings
@@ -453,9 +808,30 @@ def validate_event_log(
         )
 
     if normalize_timestamps:
+        if COL_UTC_OFFSET_MINUTES in df.columns:
+            raw_offsets = df[COL_UTC_OFFSET_MINUTES]
+            num_offsets = pd.to_numeric(raw_offsets, errors="coerce")
+            known_offsets = num_offsets.dropna()
+            if (
+                (not allow_unknown_offsets and raw_offsets.isna().any())
+                or (raw_offsets.notna() & num_offsets.isna()).any()
+                or (known_offsets % 1 != 0).any()
+                or not known_offsets.between(-1439, 1439, inclusive="both").all()
+            ):
+                raise EventLogValidationError(
+                    f"Kolom '{COL_UTC_OFFSET_MINUTES}' harus berisi offset UTC bilangan bulat "
+                    "dalam menit antara -1439 dan 1439 untuk setiap event."
+                )
+            offset_dtype = "int64" if len(known_offsets) == len(df) else "Int64"
+            df[COL_UTC_OFFSET_MINUTES] = num_offsets.astype(offset_dtype)
+        else:
+            df[COL_UTC_OFFSET_MINUTES] = _extract_utc_offset_minutes_from_series(
+                df[COL_TIMESTAMP]
+            )
         df[COL_CASE_ID] = df[COL_CASE_ID].astype(str).str.strip()
         df[COL_ACTIVITY] = df[COL_ACTIVITY].astype(str).str.strip()
         df[COL_TIMESTAMP] = parsed_ts
+        normalize_case_attributes(df, copy=False)
 
     if sort_events:
         df = _sort_events_per_case(df, parsed_ts)
@@ -500,19 +876,30 @@ def _read_xes_with_pm4py(file_path: Path) -> pd.DataFrame:
         ) from exc
 
     if isinstance(raw_log, pd.DataFrame):
-        return raw_log
+        df = raw_log
+    else:
+        try:
+            df = pm4py.convert_to_dataframe(raw_log)
+        except Exception as exc:
+            raise EventLogFileError(
+                f"Gagal mengonversi isi file XES '{file_path.name}' ke DataFrame: {exc}"
+            ) from exc
 
-    try:
-        df = pm4py.convert_to_dataframe(raw_log)
-    except Exception as exc:
-        raise EventLogFileError(
-            f"Gagal mengonversi isi file XES '{file_path.name}' ke DataFrame: {exc}"
-        ) from exc
+        if not isinstance(df, pd.DataFrame):
+            raise EventLogFileError(
+                f"PM4Py mengembalikan tipe data tidak terduga: {type(df).__name__}"
+            )
 
-    if not isinstance(df, pd.DataFrame):
-        raise EventLogFileError(
-            f"PM4Py mengembalikan tipe data tidak terduga: {type(df).__name__}"
-        )
+    if not df.empty and all(column in df.columns for column in REQUIRED_COLUMNS):
+        try:
+            offsets, order = _extract_xes_event_utc_offsets(file_path, df)
+            if not np.array_equal(order, np.arange(len(df))):
+                df = df.iloc[order].reset_index(drop=True)
+                offsets = offsets[order]
+        except (OSError, SyntaxError, ValueError, EventLogValidationError):
+            # PM4Py timestamps may already be UTC. Keep the actual origin unknown.
+            offsets = np.full(len(df), np.nan)
+        df[COL_UTC_OFFSET_MINUTES] = pd.array(offsets, dtype="Int64")
     return df
 
 
@@ -591,6 +978,7 @@ def load_xes(
         normalize_timestamps=True,
         sort_events=True,
         copy=False,
+        allow_unknown_offsets=True,
     )
 
     total_events = int(len(df))

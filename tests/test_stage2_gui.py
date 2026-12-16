@@ -23,7 +23,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 import src.main_window as main_window
-from src import app_state
+from src import app_state, evaluation
 from src.constants import COL_CASE_ID
 from src.discovery import DiscoveryError
 from src.main_window import MainWindow
@@ -321,7 +321,7 @@ def test_app_state_rejects_stale_revision(loaded) -> None:
 
 
 # ---------------------------------------------------------------------- discovery
-@pytest.mark.parametrize("key", ["alpha", "inductive"])
+@pytest.mark.parametrize("key", ["alpha", "heuristics", "inductive"])
 def test_discovery_runs_for_each_algorithm(loaded, key) -> None:
     choose_algorithm(loaded, key)
     assert loaded.btn_discover.isEnabled()
@@ -362,7 +362,10 @@ def test_changing_filter_clears_model_and_evaluation(loaded) -> None:
     assert not loaded.viewer.has_model()
     assert loaded.discovery_status.text().startswith("Belum ada model")
     assert loaded.eval_panel.value_text("fitness") == "-"
-    assert not loaded.btn_evaluate.isEnabled()
+    # UAS comparison evaluates all algorithms without requiring prior discovery.
+    assert loaded.btn_evaluate.isEnabled() == callable(
+        getattr(evaluation, "compare_models", None)
+    )
 
 
 def test_reset_clears_model(loaded) -> None:
@@ -377,23 +380,43 @@ def test_reset_clears_model(loaded) -> None:
 
 # ---------------------------------------------------------------------- evaluasi
 def test_evaluation_shows_metrics_for_active_model(loaded, monkeypatch) -> None:
-    real = main_window.evaluate_model
-    # Batas soundness diperpendek agar tes tidak menunggu 60 detik; timeout tampil sebagai N/A.
-    monkeypatch.setattr(
-        main_window, "evaluate_model", lambda df, model: real(df, model, soundness_timeout=20.0)
-    )
     choose_algorithm(loaded, "inductive")
+    loaded.noise_spin.setValue(0.4)
     loaded.btn_discover.click()
     wait_idle(loaded)
+    displayed = loaded.state.active_model
+    assert displayed["metadata"]["parameter"] == {"noise_threshold": 0.4}
+    loaded.noise_spin.setValue(0.7)
+    compare = evaluation.compare_models
+    compared = {}
+
+    def capture_comparison(frame, models):
+        compared.update(models)
+        return compare(frame, models=models)
+
+    monkeypatch.setattr(evaluation, "compare_models", capture_comparison)
     assert loaded.btn_evaluate.isEnabled()
     loaded.btn_evaluate.click()
     wait_idle(loaded)
-    result = loaded.state.evaluation
-    assert result is not None
-    assert set(result) >= {"soundness", "fitness", "precision", "generalization", "simplicity", "errors"}
-    assert loaded.eval_panel.value_text("fitness") != "-"
-    assert loaded.eval_panel.value_text("simplicity") != "-"
+    assert compared["inductive"] is displayed is loaded.state.active_model
+    if callable(getattr(evaluation, "compare_models", None)):
+        comparison = loaded.state.evaluation_comparison
+        assert comparison is not None
+        assert comparison["algorithms"] == ["alpha", "heuristics", "inductive"]
+        assert not loaded.eval_panel.comparison_table.isHidden()
+        assert loaded.eval_panel.comparison_table.rowCount() == 5
+    else:
+        result = loaded.state.evaluation
+        assert result is not None
+        assert set(result) >= {"soundness", "fitness", "precision", "generalization", "simplicity", "errors"}
+        assert loaded.eval_panel.value_text("fitness") != "-"
+        assert loaded.eval_panel.value_text("simplicity") != "-"
     assert "selesai" in loaded.eval_status.text()
+    apply(loaded, {"type": "contains", "activity": "Surgery"})
+    assert loaded.state.active_model is None
+    assert loaded.state.models_by_algorithm == {}
+    assert loaded.state.evaluations_by_algorithm == {}
+    assert loaded.state.evaluation_comparison is None
 
 
 # ------------------------------------------------------------------------ ekspor

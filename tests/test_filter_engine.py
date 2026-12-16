@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for ``src/filter_engine.py`` (Stage 2)."""
+"""Unit and regression tests for the Stage 2 and UAS filter engine."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from src.constants import (
     COL_RESOURCE,
     COL_TIMESTAMP,
 )
+from src.contracts import COL_UTC_OFFSET_MINUTES, RankedVariant, VariantRanking
 from src.filter_engine import apply_filter
 from tests.fixtures import build_empty_event_log, build_synthetic_event_log
 
@@ -404,3 +405,358 @@ def test_non_unique_or_non_range_index_gives_same_result(
     # Baris yang dikembalikan tetap membawa index asli df.
     kept = df[COL_CASE_ID].isin(expected["case_ids"]).to_numpy()
     assert list(res["filtered_df"].index) == list(df.index[kept])
+
+
+@pytest.fixture
+def uas_log() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            ("C1", "external", "2011-11-01T09:00:00Z", "start", 10000, "North"),
+            ("C1", "A_SUBMITTED", "2011-11-02T09:00:00Z", "COMPLETE", "10000.00", "North"),
+            ("C1", "A_PREACCEPTED", "2011-11-02T09:00:00Z", "Complete", None, None),
+            ("C1", "A_DECLINED", "2011-11-03T09:00:00Z", "complete", 10000, "North"),
+            ("C1", "external", "2011-11-04T09:00:00Z", None, 10000, "North"),
+            ("C2", "A_SUBMITTED", "2011-11-01T09:00:00Z", "complete", "20000", "South"),
+            ("C2", "A_APPROVED", "2011-11-01T09:00:00Z", "complete", 20000, "South"),
+            ("C2", "O_ACCEPTED", "2011-11-03T09:00:00Z", "complete", 20000, "South"),
+            ("C3", "external", "2011-11-01T09:00:00Z", None, None, None),
+            ("C4", "A_APPROVED", "2011-11-01T09:00:00Z", "", 20001, "South"),
+            ("C5", "A_APPROVED_EXTRA", "2011-11-01T09:00:00Z", "start", "bad", "East"),
+        ],
+        columns=[COL_CASE_ID, COL_ACTIVITY, COL_TIMESTAMP, COL_LIFECYCLE, "case:amount", "case:region"],
+        index=[7, 50, 2, 30, 7, 45, 0, 12, 1, 11, 2],
+    )
+
+
+def test_starts_with_uses_utc_order_and_position_for_ties(uas_log: pd.DataFrame) -> None:
+    df = uas_log.iloc[[9, 0, 1, 2, 3, 4, 7, 5, 6, 8, 10]]
+    spec = {"type": "starts_with", "activity": "A_SUBMITTED"}
+    result = apply_filter(df, spec)
+    assert result["case_ids"] == ["C2"]
+    assert result["filtered_df"].index.tolist() == [12, 45, 0]
+    assert result["evidence"]["evidence_role"].tolist() == ["first_event:A_SUBMITTED"]
+    assert result["summary"]["removed_events"] == 0
+    assert apply_filter(df, {**spec, "negate": True})["case_ids"] == ["C1", "C3", "C4", "C5"]
+    assert apply_filter(df, {**spec, "activity": "A_PREACCEPTED"})["filtered_df"].empty
+
+
+def test_event_activity_prefix_updates_trace_and_preserves_input(uas_log: pd.DataFrame) -> None:
+    snapshot = uas_log.copy(deep=True)
+    result = apply_filter(uas_log, {"type": "event_activity", "prefix": "A_"})
+    assert set(result) == {"metadata", "summary", "case_ids", "evidence", "per_case", "filtered_df"}
+    assert result["case_ids"] == ["C1", "C2", "C4", "C5"]
+    pd.testing.assert_frame_equal(result["filtered_df"], uas_log.iloc[[1, 2, 3, 5, 6, 9, 10]])
+    pd.testing.assert_frame_equal(snapshot, uas_log)
+    assert result["summary"]["removed_events"] == 4
+    assert result["summary"]["percentage_of_input"] == 80.0
+    trace = result["per_case"].set_index(COL_CASE_ID)
+    assert trace.loc["C1", ["first_activity", "last_activity", "event_count", "cycle_time_days"]].tolist() == [
+        "A_SUBMITTED", "A_DECLINED", 3, 1.0,
+    ]
+    assert trace.loc["C2", "last_activity"] == "A_APPROVED"
+    assert trace.loc["C2", "cycle_time_days"] == 0.0
+    assert result["evidence"].empty
+    assert list(result["evidence"].columns) == [*uas_log.columns, "evidence_role"]
+    pd.testing.assert_series_equal(result["evidence"].dtypes.iloc[:-1], uas_log.dtypes)
+
+
+def test_event_activity_exact_and_empty_result(uas_log: pd.DataFrame) -> None:
+    spec = {"type": "event_activity", "activities": ["A_APPROVED", "A_DECLINED"]}
+    result = apply_filter(uas_log, spec)
+    pd.testing.assert_frame_equal(result["filtered_df"], uas_log.iloc[[3, 6, 9]])
+    literal = apply_filter(uas_log, {**spec, "activities": [" A_APPROVED", "a_approved"]})
+    assert literal["case_ids"] == []
+    assert literal["summary"]["removed_events"] == len(uas_log)
+    assert literal["summary"]["mean_cycle_time_days"] is None
+    pd.testing.assert_frame_equal(literal["filtered_df"], uas_log.iloc[:0])
+    assert list(literal["per_case"].columns) == list(result["per_case"].columns)
+    assert apply_filter(literal["filtered_df"], spec)["summary"]["removed_events"] == 0
+    renamed = uas_log.copy()
+    renamed.iloc[6, renamed.columns.get_loc(COL_ACTIVITY)] = " A_APPROVED"
+    literal = apply_filter(renamed, {**spec, "activities": [" A_APPROVED"]})
+    assert literal["per_case"]["first_activity"].tolist() == [" A_APPROVED"]
+
+
+def test_event_lifecycle_keeps_original_values_and_rejects_missing_column(uas_log: pd.DataFrame) -> None:
+    spec = {"type": "event_lifecycle", "values": ["cOmPlEtE"]}
+    result = apply_filter(uas_log, spec)
+    assert result["case_ids"] == ["C1", "C2"]
+    assert result["summary"]["removed_events"] == 5
+    pd.testing.assert_frame_equal(result["filtered_df"], uas_log.iloc[[1, 2, 3, 5, 6, 7]])
+    with pytest.raises(ValueError, match=COL_LIFECYCLE):
+        apply_filter(uas_log.drop(columns=COL_LIFECYCLE), spec)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [{"type": "event_activity", "prefix": "A_"}, {"type": "event_lifecycle", "values": ["complete"]}],
+)
+def test_event_filter_rejects_rows_without_case_ids(uas_log: pd.DataFrame, spec: dict) -> None:
+    uas_log.iloc[1, uas_log.columns.get_loc(COL_CASE_ID)] = None
+    with pytest.raises(ValueError, match="missing Case IDs"):
+        apply_filter(uas_log, spec)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"type": "event_activity", "prefix": "A_", "activities": ["A_APPROVED"]},
+        {"type": "event_activity"},
+        {"type": "event_activity", "prefix": " "},
+        {"type": "event_activity", "prefix": 123},
+        {"type": "event_activity", "activities": "A_APPROVED"},
+        {"type": "event_activity", "activities": []},
+        {"type": "event_activity", "activities": [None]},
+        {"type": "event_activity", "prefix": "A_", "negate": True},
+        {"type": "event_activity", "prefix": "A_", "negate": False},
+        {"type": "event_lifecycle", "values": ["complete"], "negate": True},
+        {"type": "event_lifecycle", "values": [""]},
+        {"type": "contains", "activity": "A_APPROVED", "negate": 1},
+        {"type": "starts_with", "activity": "A_APPROVED", "negate": "true"},
+    ],
+)
+def test_invalid_uas_specs(uas_log: pd.DataFrame, spec: dict) -> None:
+    with pytest.raises(ValueError):
+        apply_filter(uas_log, spec)
+
+
+AMOUNT_RANGE = {"type": "case_attribute", "attribute": "case:amount", "min": 10000, "max": 20000}
+
+
+def test_case_attribute_range_values_and_negation(uas_log: pd.DataFrame) -> None:
+    result = apply_filter(uas_log, AMOUNT_RANGE)
+    assert result["case_ids"] == ["C1", "C2"]
+    assert result["summary"]["removed_events"] == 0
+    pd.testing.assert_frame_equal(result["filtered_df"], uas_log.iloc[:8])
+    assert apply_filter(uas_log, {**AMOUNT_RANGE, "negate": True})["case_ids"] == ["C3", "C4", "C5"]
+    values = {"type": "case_attribute", "attribute": "case:region", "values": ["North", "East"]}
+    assert apply_filter(uas_log, values)["case_ids"] == ["C1", "C5"]
+    assert apply_filter(uas_log, {**values, "negate": True})["case_ids"] == ["C2", "C3", "C4"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"min": 20001}, {"min": float("inf")}, {"min": True}, {"max": None},
+        {"values": [10000]}, {"attribute": "case:missing"},
+    ],
+)
+def test_case_attribute_rejects_invalid_bounds_or_attribute(uas_log: pd.DataFrame, changes: dict) -> None:
+    with pytest.raises(ValueError):
+        apply_filter(uas_log, {**AMOUNT_RANGE, **changes})
+
+
+@pytest.mark.parametrize("value", [10001, "not numeric"])
+def test_case_attribute_rejects_conflicting_values(uas_log: pd.DataFrame, value: object) -> None:
+    uas_log.iloc[1, uas_log.columns.get_loc("case:amount")] = value
+    with pytest.raises(ValueError, match="Conflicting values.*C1"):
+        apply_filter(uas_log, {**AMOUNT_RANGE, "negate": True})
+
+
+@pytest.fixture
+def local_dates_log() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            ("within", "2011-11-01T04:00:00Z", -240),    # Nov 1 00:00
+            ("within", "2011-12-01T03:59:59Z", -240),    # Nov 30 23:59:59
+            ("ends_after", "2011-10-31T23:00:00Z", 60),  # Nov 1 00:00
+            ("ends_after", "2011-11-30T23:00:00Z", 60),  # Dec 1 00:00
+            ("ends_in", "2011-10-31T03:00:00Z", 60),     # Oct 31 04:00
+            ("ends_in", "2011-12-01T00:00:00Z", -60),     # Nov 30 23:00
+            ("spans", "2011-10-31T01:00:00Z", 0),        # Oct 31
+            ("spans", "2011-12-01T01:00:00Z", 0),        # Dec 1
+            ("changes", "2011-10-31T23:45:00Z", 60),     # Nov 1 00:45
+            ("changes", "2011-11-01T00:00:00Z", -60),    # Oct 31 23:00
+            ("changes", "2011-11-02T00:00:00Z", 0),      # Nov 2
+            ("outside", "2011-10-31T23:00:00Z", 0),      # Oct 31
+        ],
+        columns=[COL_CASE_ID, COL_TIMESTAMP, COL_UTC_OFFSET_MINUTES],
+        index=[8, 2, 1, 7, 1, 3, 2, 6, 90, 4, 0, 2],
+    ).assign(**{COL_ACTIVITY: "Review"})
+
+
+NOVEMBER_RANGE = {"type": "time_range", "mode": "starts_in", "start": "2011-11-01", "end": "2011-11-30"}
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("starts_in", ["changes", "ends_after", "within"]),
+        ("ends_in", ["changes", "ends_in", "within"]),
+        ("contained", ["within"]),
+        ("intersecting", ["changes", "ends_after", "ends_in", "spans", "within"]),
+    ],
+)
+def test_time_range_modes(local_dates_log: pd.DataFrame, mode: str, expected: list[str]) -> None:
+    result = apply_filter(local_dates_log, {**NOVEMBER_RANGE, "mode": mode})
+    assert result["case_ids"] == expected
+    assert result["summary"]["removed_events"] == 0
+    pd.testing.assert_frame_equal(
+        result["filtered_df"], local_dates_log[local_dates_log[COL_CASE_ID].isin(expected)]
+    )
+
+
+def test_time_range_negation_with_offset_change(local_dates_log: pd.DataFrame) -> None:
+    started = apply_filter(local_dates_log, NOVEMBER_RANGE)
+    result = apply_filter(started["filtered_df"], {**NOVEMBER_RANGE, "mode": "contained", "negate": True})
+    # 'changes' has an earlier local date despite its UTC timestamp being later.
+    assert result["case_ids"] == ["changes", "ends_after"]
+    assert result["summary"]["percentage_of_input"] == pytest.approx(66.6667)
+
+
+@pytest.mark.parametrize("changes", [{"start": "2011-12-01"}, {"end": "2011-11-31"}, {"start": "20111101"}, {"mode": "overlaps"}])
+def test_time_range_rejects_invalid_dates_or_mode(local_dates_log: pd.DataFrame, changes: dict) -> None:
+    with pytest.raises(ValueError):
+        apply_filter(local_dates_log, {**NOVEMBER_RANGE, **changes})
+
+
+@pytest.mark.parametrize("offset", [None, "bad", True, 60.5, 1440])
+def test_time_range_rejects_invalid_event_offset(local_dates_log: pd.DataFrame, offset: object) -> None:
+    local_dates_log[COL_UTC_OFFSET_MINUTES] = local_dates_log[COL_UTC_OFFSET_MINUTES].astype(object)
+    local_dates_log.iloc[0, local_dates_log.columns.get_loc(COL_UTC_OFFSET_MINUTES)] = offset
+    with pytest.raises(ValueError, match=COL_UTC_OFFSET_MINUTES):
+        apply_filter(local_dates_log, NOVEMBER_RANGE)
+
+
+def test_time_range_requires_explicit_original_offset(local_dates_log: pd.DataFrame) -> None:
+    with pytest.raises(ValueError, match=COL_UTC_OFFSET_MINUTES):
+        apply_filter(local_dates_log.drop(columns=COL_UTC_OFFSET_MINUTES), NOVEMBER_RANGE)
+    empty = local_dates_log.iloc[:0]
+    for mode in ("starts_in", "ends_in", "contained", "intersecting"):
+        assert apply_filter(empty, {**NOVEMBER_RANGE, "mode": mode})["case_ids"] == []
+
+
+def test_time_range_accepts_categorical_offset_at_nanosecond_boundary() -> None:
+    df = pd.DataFrame({
+        COL_CASE_ID: ["late"],
+        COL_ACTIVITY: ["Review"],
+        COL_TIMESTAMP: pd.array([pd.Timestamp.max.tz_localize("UTC")], dtype="datetime64[ns, UTC]"),
+        COL_UTC_OFFSET_MINUTES: pd.Categorical([60]),
+    })
+    result = apply_filter(df, {**NOVEMBER_RANGE, "start": "2262-04-12", "end": "2262-04-12"})
+    assert result["case_ids"] == ["late"]
+    pd.testing.assert_frame_equal(result["filtered_df"], df)
+
+
+@pytest.fixture
+def variant_log(monkeypatch: pytest.MonkeyPatch) -> pd.DataFrame:
+    from src import overview
+
+    df = pd.DataFrame(
+        [
+            ("D1", "B"), ("D1", "A"),
+            ("D2", "B"), ("D2", "A"),
+            ("D3", "A"), ("D3", "B"),
+            ("D4", "A"), ("D4", "A"), ("D4", "A_DECLINED"),
+        ],
+        columns=[COL_CASE_ID, COL_ACTIVITY],
+        index=[3, 4, 1, 9, 1, 0, 5, 2, 8],
+    ).assign(**{COL_TIMESTAMP: "2011-11-01T00:00:00Z"})
+
+    def compute_variants(active: pd.DataFrame) -> VariantRanking:
+        # Hand-ranked fixture. The active log changes the winner after filtering B away.
+        if (active[COL_ACTIVITY] == "B").any():
+            pd.testing.assert_frame_equal(active, df)
+            variants: list[RankedVariant] = [
+                {"variant": ("B", "A"), "case_ids": ["D1", "D2"]},
+                {"variant": ("A", "A", "A_DECLINED"), "case_ids": ["D4"]},
+                {"variant": ("A", "B"), "case_ids": ["D3"]},
+            ]
+        else:
+            pd.testing.assert_frame_equal(active, df.iloc[[1, 3, 4, 6, 7]])
+            variants = [
+                {"variant": ("A",), "case_ids": ["D1", "D2", "D3"]},
+                {"variant": ("A", "A"), "case_ids": ["D4"]},
+            ]
+        return {"variants": variants, "tie_breaker": "case count DESC, activity tuple ASC"}
+
+    monkeypatch.setattr(overview, "compute_variants", compute_variants, raising=False)
+    return df
+
+
+def test_variant_top_respects_shared_rank_and_tie_breaker(variant_log: pd.DataFrame) -> None:
+    spec = {"type": "variant_top", "k": 2}
+    assert apply_filter(variant_log, {**spec, "k": 1})["case_ids"] == ["D1", "D2"]
+    result = apply_filter(variant_log, spec)
+    assert result["case_ids"] == ["D1", "D2", "D4"]
+    assert result["metadata"]["variant_tie_breaker"] == "case count DESC, activity tuple ASC"
+    pd.testing.assert_frame_equal(result["filtered_df"], variant_log.iloc[[0, 1, 2, 3, 6, 7, 8]])
+    assert apply_filter(variant_log, {**spec, "k": 5})["case_ids"] == ["D1", "D2", "D3", "D4"]
+    assert apply_filter(variant_log, {**spec, "negate": True})["case_ids"] == ["D3"]
+    active = apply_filter(variant_log, {"type": "event_activity", "activities": ["A"]})["filtered_df"]
+    assert apply_filter(active, {**spec, "k": 1})["case_ids"] == ["D1", "D2", "D3"]
+    declined = apply_filter(result["filtered_df"], {"type": "contains", "activity": "A_DECLINED"})
+    assert declined["case_ids"] == ["D4"]
+    assert declined["summary"]["percentage_of_input"] == pytest.approx(33.3333)
+
+
+@pytest.mark.parametrize("k", [0, -1, True, 1.5, "5", None])
+def test_variant_top_validates_k(variant_log: pd.DataFrame, k: object) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        apply_filter(variant_log, {"type": "variant_top", "k": k})
+
+
+def test_variant_top_reports_missing_dependency(uas_log: pd.DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import overview
+
+    monkeypatch.delattr(overview, "compute_variants", raising=False)
+    with pytest.raises(ValueError, match=r"src\.overview\.compute_variants"):
+        apply_filter(uas_log, {"type": "variant_top", "k": 5})
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"type": "contains", "activity": "Review"},
+        {"type": "ends_with", "activity": "Review"},
+        {"type": "repeated", "activity": "Audit"},
+        {"type": "same_resource", "activity": "Review", "lifecycle": "complete"},
+        {"type": "eventually", "activity": "A", "second_activity": "B"},
+    ],
+)
+def test_negate_inverts_legacy_case_filters(synthetic_df: pd.DataFrame, spec: dict) -> None:
+    included = apply_filter(synthetic_df, spec)
+    excluded = apply_filter(synthetic_df, {**spec, "negate": True})
+    expected = sorted(set(synthetic_df[COL_CASE_ID]) - set(included["case_ids"]))
+    assert excluded["case_ids"] == expected
+    assert excluded["summary"]["removed_events"] == 0
+    assert excluded["evidence"].empty
+    pd.testing.assert_frame_equal(
+        excluded["filtered_df"], synthetic_df[synthetic_df[COL_CASE_ID].isin(expected)]
+    )
+    absent = apply_filter(synthetic_df, {**spec, "activity": "unknown", "negate": True})
+    pd.testing.assert_frame_equal(absent["filtered_df"], synthetic_df)
+
+
+def test_legacy_empty_per_case_retains_stage2_column_dtypes(synthetic_df: pd.DataFrame) -> None:
+    stats = apply_filter(synthetic_df, {"type": "contains", "activity": "unknown"})["per_case"]
+    old_columns = [COL_CASE_ID, "event_count", "first_event", "last_event", "cycle_time_days"]
+    pd.testing.assert_frame_equal(stats[old_columns], pd.DataFrame(columns=old_columns))
+
+
+def test_uas_chains_use_current_log_and_denominator(uas_log: pd.DataFrame) -> None:
+    start_spec = {"type": "starts_with", "activity": "A_SUBMITTED"}
+    activity_spec = {"type": "event_activity", "prefix": "A_"}
+    events = apply_filter(uas_log, activity_spec)
+    started = apply_filter(events["filtered_df"], start_spec)
+    assert started["case_ids"] == ["C1", "C2"]
+    assert started["summary"]["percentage_of_input"] == 50.0
+    ended = apply_filter(started["filtered_df"], {"type": "ends_with", "activity": "A_DECLINED"})
+    assert apply_filter(ended["filtered_df"], {"type": "contains", "activity": "A_PREACCEPTED"})["case_ids"] == ["C1"]
+
+    started_first = apply_filter(uas_log, start_spec)
+    events_second = apply_filter(started_first["filtered_df"], activity_spec)
+    assert events_second["case_ids"] == ["C2"]
+    assert events_second["summary"]["removed_events"] == 1
+    assert events_second["summary"]["percentage_of_input"] == 100.0
+
+    by_amount = apply_filter(uas_log, AMOUNT_RANGE)
+    approved_spec = {"type": "contains", "activity": "A_APPROVED"}
+    approved_by_amount = apply_filter(by_amount["filtered_df"], approved_spec, original_case_count=5)
+    assert approved_by_amount["case_ids"] == ["C2"]
+    assert approved_by_amount["summary"]["percentage_of_input"] == 50.0
+    assert approved_by_amount["summary"]["percentage_of_original"] == 20.0
+
+    approved = apply_filter(uas_log, approved_spec)
+    without_accepted = apply_filter(approved["filtered_df"], {"type": "contains", "activity": "O_ACCEPTED", "negate": True})
+    assert without_accepted["case_ids"] == ["C4"]

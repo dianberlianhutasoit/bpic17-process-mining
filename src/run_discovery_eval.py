@@ -1,4 +1,4 @@
-"""Jalankan eksperimen Alpha dan Inductive pada satu file XES, simpan ke JSON.
+"""Jalankan eksperimen semua miner pada satu file XES, simpan ke JSON.
 
 Pemakaian (dari root repository):
     python -m src.run_discovery_eval "data/NAMA_FILE.xes.gz"
@@ -46,9 +46,7 @@ def main() -> None:
         try:
             model = discover_model(loaded.dataframe, algorithm)
             entry = dict(model["metadata"])
-            entry["places"] = len(model["net"].places)
-            entry["transitions"] = len(model["net"].transitions)
-            entry["arcs"] = len(model["net"].arcs)
+            entry.update(model["metadata"]["structure"])
             start = time.perf_counter()
             entry.update(evaluate_model(
                 loaded.dataframe, model, soundness_timeout=args.soundness_timeout

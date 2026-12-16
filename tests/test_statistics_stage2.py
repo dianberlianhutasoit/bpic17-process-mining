@@ -47,7 +47,13 @@ class TestBuildStatisticsContract:
         result = build_statistics(synthetic_df)
 
         pd.testing.assert_frame_equal(synthetic_df, snapshot)
-        assert set(result.keys()) == {"summary", "activities", "resources", "per_case"}
+        assert set(result.keys()) == {
+            "summary",
+            "activities",
+            "resources",
+            "variants",
+            "per_case",
+        }
         assert list(result["activities"].columns) == ACTIVITY_STATS_COLUMNS
         assert list(result["resources"].columns) == RESOURCE_STATS_COLUMNS
         assert list(result["per_case"].columns) == STAGE2_PER_CASE_COLUMNS

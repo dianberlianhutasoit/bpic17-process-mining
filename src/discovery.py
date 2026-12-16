@@ -1,4 +1,4 @@
-"""F09 - Process discovery (Alpha Miner dan Inductive Miner) dengan PM4Py.
+"""Process discovery (Alpha, Heuristics, dan Inductive Miner) dengan PM4Py.
 
 Modul ini tidak bergantung pada GUI dan tidak mengunci nama aktivitas atau
 dataset apa pun. Interface mengikuti ``docs/stage2_contract.md``.
@@ -15,8 +15,11 @@ import pm4py
 from src.constants import COL_ACTIVITY, COL_CASE_ID, COL_TIMESTAMP
 
 ALGORITHM_ALPHA: str = "alpha"
+ALGORITHM_HEURISTICS: str = "heuristics"
 ALGORITHM_INDUCTIVE: str = "inductive"
-SUPPORTED_ALGORITHMS: tuple[str, ...] = (ALGORITHM_ALPHA, ALGORITHM_INDUCTIVE)
+SUPPORTED_ALGORITHMS: tuple[str, ...] = (
+    ALGORITHM_ALPHA, ALGORITHM_HEURISTICS, ALGORITHM_INDUCTIVE
+)
 
 _REQUIRED_COLUMNS: tuple[str, ...] = (COL_CASE_ID, COL_ACTIVITY, COL_TIMESTAMP)
 
@@ -128,6 +131,9 @@ def discover_model(
         start = time.perf_counter()
         if name == ALGORITHM_ALPHA:
             net, im, fm = pm4py.discover_petri_net_alpha(log)
+        elif name == ALGORITHM_HEURISTICS:
+            net, im, fm = pm4py.discover_petri_net_heuristics(log)
+            parameter = {}
         else:
             net, im, fm = pm4py.discover_petri_net_inductive(log, **parameter)
         seconds = time.perf_counter() - start
@@ -136,6 +142,7 @@ def discover_model(
             f"Discovery {name} gagal: {type(exc).__name__}: {exc}"
         ) from exc
 
+    structure = model_structure(net)
     return {
         "net": net,
         "im": im,
@@ -143,9 +150,24 @@ def discover_model(
         "metadata": {
             "algorithm": name,
             "parameter": parameter,
+            "parameter_description": (
+                "pengaturan default" if name == ALGORITHM_HEURISTICS else None
+            ),
             "case_count": case_count,
             "event_count": event_count,
+            "structure": structure,
             "discovery_seconds": float(seconds),
             "pm4py_version": str(pm4py.__version__),
         },
+    }
+
+
+def model_structure(net: Any) -> dict[str, int]:
+    """Hitung ukuran Petri net untuk ringkasan soal UAS bagian B."""
+    transitions = list(net.transitions)
+    return {
+        "places": len(net.places),
+        "visible_transitions": sum(transition.label is not None for transition in transitions),
+        "silent_transitions": sum(transition.label is None for transition in transitions),
+        "arcs": len(net.arcs),
     }

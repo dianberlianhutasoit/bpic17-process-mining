@@ -154,7 +154,7 @@ def test_missing_graphviz_gives_instructions(no_dot) -> None:
 def test_describe_model() -> None:
     text = describe_model(build_model())
     assert text.startswith("Inductive Miner (noise_threshold = 0.0)")
-    assert "3 place, 3 transisi (1 silent), 6 arc" in text
+    assert "3 place, 3 transisi (2 visible, 1 silent), 6 arc" in text
     assert "initial marking: start (1 token)" in text
     assert "final marking: end (1 token)" in text
     assert "log: 2 case, 3 event" in text
@@ -173,7 +173,7 @@ def test_set_model_shows_picture_and_summary(viewer) -> None:
     viewer.set_model(build_model())
     assert viewer.has_model()
     assert len(viewer.scene.items()) == 1
-    assert "3 transisi (1 silent)" in viewer.info_label.text()
+    assert "3 transisi (2 visible, 1 silent)" in viewer.info_label.text()
     assert viewer.btn_export.isEnabled()
     assert "silent" in viewer.legend_label.text()
 

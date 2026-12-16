@@ -1,17 +1,22 @@
-"""Lightweight integration contracts and TypedDict definitions for Stage 2.
+"""Lightweight integration contracts and TypedDict definitions for Stage 2 and UAS.
 
 Defines shared types for statistics, generic filtering, process discovery,
 model evaluation, and GUI application state without extra dependencies.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypedDict
+from decimal import Decimal
+from typing import Any, Literal, NotRequired, TypedDict
 
 import pandas as pd
 
-FilterType = Literal["contains", "ends_with", "repeated", "same_resource", "eventually"]
+FilterType = Literal[
+    "contains", "ends_with", "repeated", "same_resource", "eventually",
+    "starts_with", "event_activity", "event_lifecycle", "case_attribute",
+    "time_range", "variant_top",
+]
+TimeRangeMode = Literal["starts_in", "ends_in", "contained", "intersecting"]
+COL_UTC_OFFSET_MINUTES = "time:utc_offset_minutes"
 
 
 class FilterSpec(TypedDict, total=False):
@@ -22,6 +27,17 @@ class FilterSpec(TypedDict, total=False):
     second_activity: str
     min_count: int
     lifecycle: str | None
+    negate: bool
+    prefix: str
+    activities: list[str] | tuple[str, ...]
+    values: list[Any] | tuple[Any, ...]
+    attribute: str
+    min: int | float | Decimal | str
+    max: int | float | Decimal | str
+    mode: TimeRangeMode
+    start: str
+    end: str
+    k: int
 
 
 class FilterMetadata(TypedDict):
@@ -34,6 +50,7 @@ class FilterMetadata(TypedDict):
     input_cases: int
     original_case_count: int | None
     order_rule: str
+    variant_tie_breaker: NotRequired[str]
 
 
 class FilterSummary(TypedDict):
@@ -47,6 +64,7 @@ class FilterSummary(TypedDict):
     percentage_of_input: float
     percentage_of_original: float | None
     mean_cycle_time_days: float | None
+    removed_events: NotRequired[int]
 
 
 class FilterResult(TypedDict):
@@ -69,13 +87,36 @@ class StatisticsResult(TypedDict):
     per_case: pd.DataFrame
 
 
+class RankedVariant(TypedDict):
+    """One activity sequence and its cases from the shared variant ranking."""
+
+    variant: tuple[str, ...]
+    case_ids: list[str]
+    rank: NotRequired[int]
+    case_count: NotRequired[int]
+    case_percentage: NotRequired[float]
+    variant_label: NotRequired[str]
+
+
+class VariantRanking(TypedDict):
+    """Shared ranking from ``src.overview.compute_variants(df)``."""
+
+    variants: list[RankedVariant]
+    tie_breaker: str
+    table: NotRequired[pd.DataFrame]
+    total_cases: NotRequired[int]
+    variant_count: NotRequired[int]
+
+
 class DiscoveryMetadata(TypedDict):
     """Metadata block returned by Tio's ``discover_model``."""
 
     algorithm: str
     parameter: dict[str, Any]
+    parameter_description: str | None
     case_count: int
     event_count: int
+    structure: dict[str, int]
     discovery_seconds: float
     pm4py_version: str
 
@@ -101,6 +142,14 @@ class EvaluationResult(TypedDict):
     errors: list[str]
 
 
+class ModelComparisonResult(TypedDict):
+    """Three-model metric matrix and detailed per-model diagnostics."""
+
+    algorithms: list[str]
+    table: dict[str, dict[str, Any]]
+    details: dict[str, EvaluationResult]
+
+
 @dataclass
 class AppState:
     """Shared application state managed by GUI / Nata."""
@@ -111,3 +160,6 @@ class AppState:
     evaluation: EvaluationResult | None = None
     filter_specs: list[FilterSpec] = field(default_factory=list)
     revision_id: int = 0
+    models_by_algorithm: dict[str, DiscoveryResult] = field(default_factory=dict)
+    evaluations_by_algorithm: dict[str, EvaluationResult] = field(default_factory=dict)
+    evaluation_comparison: dict[str, Any] | None = None
