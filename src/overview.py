@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from src.constants import (
@@ -26,14 +27,16 @@ from src.constants import (
     COL_TIMESTAMP,
     DEFAULT_MISSING_RESOURCE_TOKENS,
 )
-from src.contracts import StatisticsResult
 from src.data_loader import (
+    COL_UTC_OFFSET_MINUTES,
+    INTERNAL_COLUMNS,
     OPTIONAL_KEY_COLUMNS,
     REQUIRED_COLUMNS,
     EventLogValidationError,
     LoadedEventLog,
     _coerce_to_dataframe,
     _parse_timestamps_utc,
+    inspect_case_attributes,
 )
 
 # Stage 1 backward-compatible columns
@@ -104,9 +107,34 @@ STAGE2_PER_CASE_COLUMNS: list[str] = [
     "last_activity",
 ]
 
+VARIANT_STATS_COLUMNS: list[str] = [
+    "rank",
+    "variant",
+    "case_count",
+    "case_percentage",
+]
+
+VARIANT_STATS_WITH_CASES_COLUMNS: list[str] = [
+    *VARIANT_STATS_COLUMNS,
+    "case_ids",
+]
+
+CASE_VARIANT_COLUMNS: list[str] = [
+    COL_CASE_ID,
+    "rank",
+    "variant",
+    "variant_tuple",
+    "event_count",
+]
+
+VARIANT_SEPARATOR: str = " -> "
+VARIANT_TIE_BREAKER_RULE: str = (
+    "Sorted by case_count descending; ties broken lexicographically by activity tuple ascending."
+)
+
 
 def _build_attribute_summary(df: pd.DataFrame) -> pd.DataFrame:
-    """Summarize every column present in the event log DataFrame."""
+    """Summarize every column present in the event log DataFrame (including timezone offset)."""
     total_rows = len(df)
     rows: list[dict[str, Any]] = []
     for col in df.columns:
@@ -145,6 +173,7 @@ def _build_overview_metrics_table(summary: dict[str, Any], precision: int) -> pd
         {"metric": "Total Cases", "value": summary["total_cases"], "unit": "cases"},
         {"metric": "Total Events", "value": summary["total_events"], "unit": "events"},
         {"metric": "Unique Activities", "value": summary["unique_activities"], "unit": "activities"},
+        {"metric": "Process Variants", "value": summary.get("variant_count", 0), "unit": "variants"},
         {
             "metric": "Unique Resources",
             "value": summary["unique_resources"],
@@ -285,7 +314,201 @@ def _compute_group_statistics(
     )
 
 
-def build_statistics(log: Any, *, precision: int = 4) -> StatisticsResult:
+def _prepare_sorted_work(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate required fields and sort events deterministically per case (UTC + XES tie-breaker)."""
+    ts_parsed = _validate_required_values(df)
+    work = pd.DataFrame(
+        {
+            "_case_str": df[COL_CASE_ID].astype(str).to_numpy(),
+            "_activity": df[COL_ACTIVITY].astype("string").str.strip().fillna("").to_numpy(),
+            "_ts_parsed": ts_parsed.to_numpy(),
+            "_orig_pos": range(len(df)),
+        }
+    )
+    return work.sort_values(
+        by=["_case_str", "_ts_parsed", "_orig_pos"],
+        kind="mergesort",
+    )
+
+
+def _compute_variant_ranking_from_sorted_work(
+    sorted_work: pd.DataFrame,
+    *,
+    precision: int = 4,
+) -> dict[str, Any]:
+    """Compute both the shared ``VariantRanking`` dict (for Dian's ``variant_top``)
+    and the ranked ``variants`` DataFrame table (for ``build_statistics`` / GUI).
+    """
+    if sorted_work.empty:
+        empty_table = pd.DataFrame(columns=VARIANT_STATS_COLUMNS)
+        empty_table.attrs["total_cases"] = 0
+        empty_table.attrs["variant_count"] = 0
+        empty_table.attrs["separator"] = VARIANT_SEPARATOR
+        empty_table.attrs["tie_breaker_rule"] = VARIANT_TIE_BREAKER_RULE
+        return {
+            "variants": [],
+            "tie_breaker": VARIANT_TIE_BREAKER_RULE,
+            "table": empty_table,
+            "total_cases": 0,
+            "variant_count": 0,
+        }
+
+    cases_arr = sorted_work["_case_str"].to_numpy()
+    acts_arr = sorted_work["_activity"].to_numpy()
+    change_idx = np.flatnonzero(cases_arr[1:] != cases_arr[:-1]) + 1
+
+    boundaries = np.empty(len(change_idx) + 2, dtype=np.intp)
+    boundaries[0] = 0
+    boundaries[1:-1] = change_idx
+    boundaries[-1] = len(cases_arr)
+
+    acts_list: list[str] = acts_arr.tolist()
+    unique_cases_list: list[str] = cases_arr[boundaries[:-1]].tolist()
+    total_cases = len(unique_cases_list)
+
+    variant_cases: dict[tuple[str, ...], list[str]] = {}
+    for idx, cid in enumerate(unique_cases_list):
+        start = int(boundaries[idx])
+        end = int(boundaries[idx + 1])
+        v_tuple = tuple(acts_list[start:end])
+        bucket = variant_cases.get(v_tuple)
+        if bucket is None:
+            variant_cases[v_tuple] = [cid]
+        else:
+            bucket.append(cid)
+
+    # Sort by frequency descending; break ties lexicographically by exact activity tuple
+    sorted_items = sorted(
+        variant_cases.items(),
+        key=lambda item: (-len(item[1]), item[0]),
+    )
+
+    ranked_entries: list[dict[str, Any]] = []
+    table_rows: list[dict[str, Any]] = []
+
+    for rank, (v_tuple, cids) in enumerate(sorted_items, start=1):
+        variant_str = VARIANT_SEPARATOR.join(v_tuple)
+        count = len(cids)
+        pct = round((count / total_cases) * 100.0, precision)
+        ranked_entries.append(
+            {
+                "rank": rank,
+                "variant": v_tuple,
+                "variant_label": variant_str,
+                "case_ids": list(cids),
+                "case_count": count,
+                "case_percentage": pct,
+            }
+        )
+        table_rows.append(
+            {
+                "rank": rank,
+                "variant": variant_str,
+                "case_count": count,
+                "case_percentage": pct,
+            }
+        )
+
+    variants_df = pd.DataFrame(table_rows, columns=VARIANT_STATS_COLUMNS)
+    variants_df.attrs["total_cases"] = total_cases
+    variants_df.attrs["variant_count"] = len(sorted_items)
+    variants_df.attrs["separator"] = VARIANT_SEPARATOR
+    variants_df.attrs["tie_breaker_rule"] = VARIANT_TIE_BREAKER_RULE
+
+    return {
+        "variants": ranked_entries,
+        "tie_breaker": VARIANT_TIE_BREAKER_RULE,
+        "table": variants_df,
+        "total_cases": total_cases,
+        "variant_count": len(sorted_items),
+    }
+
+
+def compute_variants(
+    log: Any,
+    *,
+    precision: int = 4,
+) -> dict[str, Any]:
+    """Compute unique process variants shared between Statistics and `variant_top` filter.
+
+    Implements the ``VariantRanking`` contract in ``docs/uas_contract.md``:
+    - Variant = ordered sequence (`tuple[str, ...]`) of ``concept:name`` per case,
+      sorted ascending by UTC ``time:timestamp`` with original row order as tie-breaker.
+    - Ranked by frequency (`case_count`) descending, then lexicographically by activity
+      tuple ascending on ties.
+    - Never mutates the input DataFrame.
+
+    Returns
+    -------
+    dict[str, Any]
+        Dictionary conforming to ``VariantRanking``:
+        - ``variants``: list of ``RankedVariant`` dicts with ``variant: tuple[str, ...]``,
+          ``case_ids: list[str]``, ``rank: int``, ``case_count: int``,
+          ``case_percentage: float``, and ``variant_label: str``.
+        - ``tie_breaker``: human-readable tie-breaking rule string for filter metadata.
+        - ``table``: ``pd.DataFrame`` with columns
+          ``["rank", "variant", "case_count", "case_percentage"]``.
+        - ``total_cases``: total unique cases in the log.
+        - ``variant_count``: total unique process variants.
+    """
+    if precision < 0:
+        raise ValueError("precision harus >= 0.")
+
+    df = _coerce_to_dataframe(log, copy=False)
+    missing_cols = [col for col in REQUIRED_COLUMNS if col not in df.columns]
+    if missing_cols:
+        raise EventLogValidationError(
+            f"Atribut dataset tidak ditemukan: {', '.join(missing_cols)}"
+        )
+
+    if df.empty:
+        return _compute_variant_ranking_from_sorted_work(
+            pd.DataFrame(),
+            precision=precision,
+        )
+
+    sorted_work = _prepare_sorted_work(df)
+    return _compute_variant_ranking_from_sorted_work(
+        sorted_work,
+        precision=precision,
+    )
+
+
+def build_variants_table(log: Any, *, precision: int = 4) -> pd.DataFrame:
+    """Return the ranked variants DataFrame (rank, variant, case_count, case_percentage)."""
+    return compute_variants(log, precision=precision)["table"]
+
+
+def compute_case_variants(log: Any) -> pd.DataFrame:
+    """Map every case in `log` to its variant string, activity tuple, event count, and rank."""
+    ranking = compute_variants(log)
+    if not ranking["variants"]:
+        return pd.DataFrame(columns=CASE_VARIANT_COLUMNS)
+
+    rows: list[dict[str, Any]] = []
+    for entry in ranking["variants"]:
+        rank = int(entry["rank"])
+        v_tup = entry["variant"]
+        v_str = str(entry["variant_label"])
+        ev_cnt = len(v_tup)
+        for cid in entry["case_ids"]:
+            rows.append(
+                {
+                    COL_CASE_ID: cid,
+                    "rank": rank,
+                    "variant": v_str,
+                    "variant_tuple": v_tup,
+                    "event_count": ev_cnt,
+                }
+            )
+    return (
+        pd.DataFrame(rows, columns=CASE_VARIANT_COLUMNS)
+        .sort_values(by=COL_CASE_ID, kind="mergesort")
+        .reset_index(drop=True)
+    )
+
+
+def build_statistics(log: Any, *, precision: int = 4) -> dict[str, Any]:
     """Compute Stage 2 dynamic general-purpose statistics for any XES DataFrame.
 
     Never hard-codes dataset names, activity names, or resource names, and never
@@ -332,21 +555,35 @@ def build_statistics(log: Any, *, precision: int = 4) -> StatisticsResult:
 
     has_lifecycle = COL_LIFECYCLE in df.columns
     has_resource = COL_RESOURCE in df.columns
+    has_timezone_offset = COL_UTC_OFFSET_MINUTES in df.columns
+    case_attribute_types, case_attribute_details = inspect_case_attributes(df)
+    case_attributes = list(case_attribute_types.keys())
     attribute_summary = _build_attribute_summary(df)
 
     if df.empty:
         empty_activities = pd.DataFrame(columns=ACTIVITY_STATS_COLUMNS)
         empty_resources = pd.DataFrame(columns=RESOURCE_STATS_COLUMNS)
+        empty_ranking = _compute_variant_ranking_from_sorted_work(
+            pd.DataFrame(), precision=precision
+        )
+        empty_variants = empty_ranking["table"]
         empty_lifecycles = pd.DataFrame(columns=LIFECYCLE_FREQ_COLUMNS)
         empty_summary: dict[str, Any] = {
             "total_cases": 0,
             "total_events": 0,
             "unique_activities": 0,
+            "variant_count": 0,
+            "variant_tie_breaker": empty_ranking["tie_breaker"],
             "unique_resources": 0 if has_resource else None,
             "missing_resource_events": 0,
             "has_lifecycle": has_lifecycle,
             "has_resource": has_resource,
+            "has_timezone_offset": has_timezone_offset,
             "lifecycle_transitions": [],
+            "lifecycle_values": [],
+            "case_attributes": case_attributes,
+            "case_attribute_types": case_attribute_types,
+            "case_attribute_details": case_attribute_details,
             "start_timestamp": None,
             "end_timestamp": None,
             "log_span_days": None,
@@ -372,6 +609,7 @@ def build_statistics(log: Any, *, precision: int = 4) -> StatisticsResult:
             "summary": empty_summary,
             "activities": empty_activities,
             "resources": empty_resources,
+            "variants": empty_variants,
             "per_case": pd.DataFrame(columns=STAGE2_PER_CASE_COLUMNS),
         }
 
@@ -390,6 +628,10 @@ def build_statistics(log: Any, *, precision: int = 4) -> StatisticsResult:
         by=["_case_str", "_ts_parsed", "_orig_pos"],
         kind="mergesort",
     )
+    variant_ranking = _compute_variant_ranking_from_sorted_work(
+        sorted_work, precision=precision
+    )
+    variants_df = variant_ranking["table"]
 
     # 1. Per-case durations on full trace of each case in `df`
     per_case = (
@@ -504,11 +746,18 @@ def build_statistics(log: Any, *, precision: int = 4) -> StatisticsResult:
         "total_cases": total_cases,
         "total_events": total_events,
         "unique_activities": int(len(activities_df)),
+        "variant_count": int(variant_ranking["variant_count"]),
+        "variant_tie_breaker": variant_ranking["tie_breaker"],
         "unique_resources": unique_resources,
         "missing_resource_events": missing_resource_events,
         "has_lifecycle": has_lifecycle,
         "has_resource": has_resource,
+        "has_timezone_offset": has_timezone_offset,
         "lifecycle_transitions": lifecycle_transitions,
+        "lifecycle_values": list(lifecycle_transitions),
+        "case_attributes": case_attributes,
+        "case_attribute_types": case_attribute_types,
+        "case_attribute_details": case_attribute_details,
         "start_timestamp": start_ts,
         "end_timestamp": end_ts,
         "log_span_days": log_span_days,
@@ -533,6 +782,7 @@ def build_statistics(log: Any, *, precision: int = 4) -> StatisticsResult:
         "summary": summary,
         "activities": activities_df,
         "resources": resources_df,
+        "variants": variants_df,
         "per_case": per_case,
     }
 
@@ -584,10 +834,12 @@ def compute_overview(log: Any, *, precision: int = 4) -> dict[str, Any]:
     if df.empty:
         empty_activities = pd.DataFrame(columns=ACTIVITY_FREQ_COLUMNS)
         empty_lifecycles = pd.DataFrame(columns=LIFECYCLE_FREQ_COLUMNS)
+        empty_variants = pd.DataFrame(columns=VARIANT_STATS_COLUMNS)
         empty_summary: dict[str, Any] = {
             "total_cases": 0,
             "total_events": 0,
             "unique_activities": 0,
+            "variant_count": 0,
             "unique_resources": 0 if has_resource else None,
             "has_lifecycle": has_lifecycle,
             "has_resource": has_resource,
@@ -607,6 +859,7 @@ def compute_overview(log: Any, *, precision: int = 4) -> dict[str, Any]:
             "precision_digits": precision,
             "activity_frequencies": empty_activities,
             "lifecycle_frequencies": empty_lifecycles,
+            "variants": empty_variants,
             "attribute_summary": attribute_summary,
         }
         empty_summary["overview_metrics"] = _build_overview_metrics_table(
@@ -645,6 +898,7 @@ def compute_overview(log: Any, *, precision: int = 4) -> dict[str, Any]:
         "total_cases": s2_summary["total_cases"],
         "total_events": s2_summary["total_events"],
         "unique_activities": s2_summary["unique_activities"],
+        "variant_count": s2_summary["variant_count"],
         "unique_resources": s2_summary["unique_resources"],
         "has_lifecycle": has_lifecycle,
         "has_resource": has_resource,
@@ -664,6 +918,7 @@ def compute_overview(log: Any, *, precision: int = 4) -> dict[str, Any]:
         "precision_digits": precision,
         "activity_frequencies": act_stats,
         "lifecycle_frequencies": lc_df,
+        "variants": stats["variants"],
         "attribute_summary": attribute_summary,
     }
     summary["overview_metrics"] = _build_overview_metrics_table(summary, precision)
