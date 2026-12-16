@@ -18,13 +18,17 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 import pytest
+import pandas as pd
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import src.main_window as main_window
-from src import filter_panel as filter_panel_module
+from src import app_state, evaluation, filter_panel as filter_panel_module
 from src.constants import COL_CASE_ID
+from src.contracts import AppState
+from src.evaluation_panel import EvaluationPanel
 from src.main_window import MainWindow
+from src.statistics_panel import StatisticsPanel
 
 # case -> (atribut case, [(aktivitas, hari ke-, lifecycle)])
 CASES: dict[str, tuple[dict[str, str], list[tuple[str, int, str]]]] = {
@@ -161,6 +165,130 @@ def case_ids_in_explorer(win: MainWindow) -> set[str]:
     return set(win.explorer.case_table.model().dataframe[COL_CASE_ID].astype(str))
 
 
+def test_statistics_panel_renders_shared_variant_table(app) -> None:
+    panel = StatisticsPanel()
+    panel.set_variants(
+        pd.DataFrame(
+            {
+                "rank": [1, 2],
+                "variant": ["A -> B", "A -> C"],
+                "case_count": [3, 1],
+                "case_percentage": [75.0, 25.0],
+            }
+        )
+    )
+
+    shown = panel.variants_table.model().dataframe
+    assert list(shown["peringkat"]) == [1, 2]
+    assert list(shown["variant"]) == ["A -> B", "A -> C"]
+    assert list(shown["jumlah_case"]) == [3, 1]
+    assert "2 variant, 4 case" in panel.variants_label.text()
+    panel.close()
+
+
+def test_evaluation_panel_renders_three_algorithm_comparison(app) -> None:
+    panel = EvaluationPanel()
+    panel.set_comparison(
+        {
+            "algorithms": ["alpha", "heuristics", "inductive"],
+            "table": {
+                "soundness": {"alpha": False, "heuristics": True, "inductive": None},
+                "fitness": {"alpha": 0.8, "heuristics": 0.9, "inductive": None},
+            },
+            "details": {
+                "alpha": {"errors": ["precision: unavailable"]},
+                "heuristics": {"errors": []},
+                "inductive": {"errors": ["discovery failed"]},
+            },
+        }
+    )
+
+    table = panel.comparison_table
+    assert not table.isHidden()
+    assert table.columnCount() == 4
+    assert table.item(0, 1).text() == "Not Sound"
+    assert table.item(0, 2).text() == "Sound"
+    assert table.item(0, 3).text() == "N/A"
+    assert "discovery failed" in panel.details.toPlainText()
+    panel.close()
+
+
+def test_app_state_keeps_per_algorithm_evaluations_and_clears_on_log_change(
+    synthetic_df,
+) -> None:
+    state = AppState()
+    revision = app_state.set_log(state, synthetic_df)
+    comparison = {
+        "algorithms": ["alpha", "heuristics", "inductive"],
+        "table": {},
+        "details": {
+            "alpha": {"fitness": 0.8},
+            "heuristics": {"fitness": 0.9},
+            "inductive": {"fitness": 1.0},
+        },
+    }
+
+    assert app_state.set_evaluation_comparison(state, revision, comparison)
+    assert set(state.evaluations_by_algorithm) == {"alpha", "heuristics", "inductive"}
+    app_state.set_log(state, synthetic_df.copy())
+    assert state.evaluation_comparison is None
+    assert state.evaluations_by_algorithm == {}
+    assert state.models_by_algorithm == {}
+
+
+def test_heuristics_miner_is_available_in_discovery_choice(window) -> None:
+    index = window.algorithm_combo.findData("heuristics")
+    assert index >= 0
+    assert window.algorithm_combo.itemText(index) == "Heuristics Miner"
+    assert window.algorithm_combo.model().item(index).isEnabled()
+
+
+def test_main_window_evaluates_comparison_in_worker(
+    window, synthetic_df, monkeypatch
+) -> None:
+    comparison = {
+        "algorithms": ["alpha", "heuristics", "inductive"],
+        "table": {"fitness": {"alpha": 0.8, "heuristics": 0.9, "inductive": 1.0}},
+        "details": {
+            "alpha": {"fitness": 0.8, "errors": []},
+            "heuristics": {"fitness": 0.9, "errors": []},
+            "inductive": {"fitness": 1.0, "errors": []},
+        },
+    }
+    monkeypatch.setattr(evaluation, "compare_models", lambda _df: comparison, raising=False)
+    app_state.set_log(window.state, synthetic_df)
+    window._update_enabled_state()
+
+    window.on_run_evaluation()
+    wait_idle(window)
+
+    assert window.state.evaluation_comparison == comparison
+    assert set(window.state.evaluations_by_algorithm) == {"alpha", "heuristics", "inductive"}
+    assert not window.eval_panel.comparison_table.isHidden()
+
+
+def test_export_active_xes_calls_shakila_exporter(window, synthetic_df, monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        main_window.QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_args, **_kwargs: ("active.xes", "XES (*.xes *.xes.gz)")),
+    )
+
+    def export_xes(frame, path):
+        captured["frame"] = frame
+        captured["path"] = path
+        return path
+
+    monkeypatch.setattr(main_window.exporter, "export_xes", export_xes, raising=False)
+    window.state.active_df = synthetic_df
+
+    window.on_export_xes()
+
+    assert captured == {"frame": synthetic_df, "path": "active.xes"}
+    assert "active.xes" in window.status_label.text()
+
+
 # ------------------------------------------------------------ pilihan dari log
 def test_all_filter_types_are_listed(loaded) -> None:
     combo = loaded.filter_panel.type_combo
@@ -252,7 +380,12 @@ def test_spec_case_attribute_values(loaded) -> None:
     panel.attr_mode_combo.setCurrentIndex(panel.attr_mode_combo.findData("values"))
     panel.attr_values_edit.setText("5000; 15000")
     spec = panel.build_spec()
-    assert spec["values"] == ["5000", "15000"]  # atribut bertipe teks, nilai tetap teks
+    expected = (
+        [5000, 15000]
+        if pd.api.types.is_numeric_dtype(loaded.state.active_df["case:AMOUNT_REQ"])
+        else ["5000", "15000"]
+    )
+    assert spec["values"] == expected
 
 
 def test_spec_time_range(loaded) -> None:

@@ -141,5 +141,8 @@ class AppState:
     active_df: pd.DataFrame | None = None
     active_model: DiscoveryResult | None = None
     evaluation: EvaluationResult | None = None
+    models_by_algorithm: dict[str, DiscoveryResult] = field(default_factory=dict)
+    evaluations_by_algorithm: dict[str, EvaluationResult] = field(default_factory=dict)
+    evaluation_comparison: dict[str, Any] | None = None
     filter_specs: list[FilterSpec] = field(default_factory=list)
     revision_id: int = 0

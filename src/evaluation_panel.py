@@ -106,9 +106,13 @@ class EvaluationPanel(QWidget):
 
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
+        self.comparison_table = QTableWidget()
+        self.comparison_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.comparison_table.setVisible(False)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.status_label)
+        layout.addWidget(self.comparison_table, 2)
         layout.addWidget(self.table, 3)
         layout.addWidget(QLabel("Diagnostik soundness dan pesan error:"))
         layout.addWidget(self.details, 1)
@@ -122,6 +126,11 @@ class EvaluationPanel(QWidget):
     def clear(self) -> None:
         """Hapus seluruh hasil (dipanggil saat log, filter, atau model berubah)."""
         self.status_label.setText(_PLACEHOLDER)
+        self.comparison_table.clear()
+        self.comparison_table.setRowCount(0)
+        self.comparison_table.setColumnCount(0)
+        self.comparison_table.setVisible(False)
+        self.table.setVisible(True)
         for row in range(len(ROWS)):
             self.table.item(row, 1).setText("-")
         self.details.clear()
@@ -162,3 +171,35 @@ class EvaluationPanel(QWidget):
             lines += [f"- {message}" for message in errors]
         self.details.setPlainText("\n".join(lines))
         self.table.resizeRowsToContents()
+
+    def set_comparison(self, comparison: Mapping[str, Any] | None) -> None:
+        """Tampilkan metrik Alpha, Heuristics, dan Inductive berdampingan."""
+        self.clear()
+        if comparison is None:
+            return
+        algorithms = [str(item) for item in comparison.get("algorithms", [])]
+        table = comparison.get("table") or {}
+        metric_names = list(table)
+        self.comparison_table.setRowCount(len(metric_names))
+        self.comparison_table.setColumnCount(len(algorithms) + 1)
+        self.comparison_table.setHorizontalHeaderLabels(["Metrik", *algorithms])
+        self.comparison_table.verticalHeader().setVisible(False)
+        for row, metric in enumerate(metric_names):
+            self.comparison_table.setItem(row, 0, QTableWidgetItem(str(metric)))
+            values = table.get(metric) or {}
+            for col, algorithm in enumerate(algorithms, 1):
+                value = values.get(algorithm)
+                text = format_value(metric, value)
+                self.comparison_table.setItem(row, col, QTableWidgetItem(text))
+        self.comparison_table.resizeColumnsToContents()
+        self.comparison_table.setVisible(True)
+        self.table.setVisible(False)
+        self.status_label.setText("Perbandingan evaluasi model pada log aktif.")
+
+        details = comparison.get("details") or {}
+        lines: list[str] = []
+        for algorithm in algorithms:
+            result = details.get(algorithm) or {}
+            errors = result.get("errors") or []
+            lines.append(f"{algorithm}: " + ("; ".join(str(error) for error in errors) if errors else "Tidak ada error."))
+        self.details.setPlainText("\n".join(lines))
