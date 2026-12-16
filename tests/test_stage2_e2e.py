@@ -207,12 +207,12 @@ def test_discovery_both_algorithms_shows_net_time_and_parameters(sepsis_window, 
     win = sepsis_window
     discover(win, "alpha")
     assert win.viewer.has_model()
-    assert "6 place, 16 transisi (0 silent), 34 arc" in win.viewer.info_label.text()
+    assert "6 place, 16 transisi (16 visible, 0 silent), 34 arc" in win.viewer.info_label.text()
     status = win.discovery_status.text()
     assert "pengaturan default" in status and "waktu discovery" in status and "PM4Py" in status
 
     discover(win, "inductive")
-    assert "39 place, 50 transisi (34 silent), 116 arc" in win.viewer.info_label.text()
+    assert "39 place, 50 transisi (16 visible, 34 silent), 116 arc" in win.viewer.info_label.text()
     assert "noise_threshold = 0.0" in win.discovery_status.text()
     fitted = win.viewer.zoom_factor()
     win.viewer.btn_zoom_in.click()

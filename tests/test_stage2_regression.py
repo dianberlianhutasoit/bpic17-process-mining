@@ -294,7 +294,7 @@ def test_switching_model_replaces_picture_and_summary(synthetic_df, app, tmp_pat
 
     viewer.set_model(inductive)
     assert viewer.info_label.text().startswith("Inductive Miner (noise_threshold = 0.0)")
-    assert f"({silent} silent)" in viewer.info_label.text()
+    assert f" visible, {silent} silent)" in viewer.info_label.text()
     assert len(viewer.scene.items()) == 1  # gambar lama tidak menumpuk
     viewer.export_image(tmp_path / "inductive.svg")
 
@@ -351,9 +351,9 @@ SEPSIS_CHAIN = [SEPSIS_FILTERS["contains Admission IC"][0], SEPSIS_FILTERS["ends
 
 # Laporan Tio (docs/stage2_discovery_eval.md bagian 3).
 SEPSIS_MODELS = {
-    "alpha": ("6 place, 16 transisi (0 silent), 34 arc",
+    "alpha": ("6 place, 16 transisi (16 visible, 0 silent), 34 arc",
               {"fitness": 0.2659, "precision": 0.4426, "generalization": 0.9132, "simplicity": 0.4783}),
-    "inductive": ("39 place, 50 transisi (34 silent), 116 arc",
+    "inductive": ("39 place, 50 transisi (16 visible, 34 silent), 116 arc",
                   {"fitness": 1.0, "precision": 0.2576, "generalization": 0.9025, "simplicity": 0.6224}),
 }
 

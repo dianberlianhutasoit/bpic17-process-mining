@@ -8,9 +8,11 @@ Kontrak:
         show_cases(title, case_ids)    tampilkan daftar case hasil analisis
         remove_cases(title)            hapus satu daftar (reset per panel)
         open_case(case_id)             buka trace satu case
+        show_all_events()              buka tab "Semua event" (seluruh event log aktif)
 
-Widget ini hanya menampilkan data. Penyaringan case dilakukan filter engine;
-log yang diberikan ke ``set_log`` sudah berisi trace utuh dari case yang lolos.
+Widget ini hanya menampilkan data. Penyaringan dilakukan filter engine; trace yang
+tampil adalah event case itu pada log aktif. Filter tingkat case mempertahankan
+trace utuh, filter tingkat event (mis. hanya aktivitas A_) bisa memangkasnya.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -48,6 +51,21 @@ CASE_COLUMNS = (COL_CASE_ID, "jumlah_event", "mulai", "selesai", "durasi_hari")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 HINT_NO_LOG = "Belum ada log aktif. Impor file XES terlebih dahulu."
 HINT_SELECT = "Pilih case di daftar sebelah kiri untuk melihat trace-nya."
+TAB_PER_CASE = "Per case"
+TAB_ALL_EVENTS = "Semua event"
+ORDER_NOTE = "diurutkan menurut waktu (UTC); jika waktunya sama, mengikuti urutan XES."
+
+
+def _extra_columns(frame: pd.DataFrame, shown: list[str]) -> list[str]:
+    """Atribut lain yang terisi; kolom internal (awalan "_") dan Case ID dilewati."""
+    return [
+        col
+        for col in frame.columns
+        if col not in shown
+        and col != COL_CASE_ID
+        and not str(col).startswith("_")
+        and frame[col].notna().any()
+    ]
 
 
 def _case_table(df: pd.DataFrame, codes: np.ndarray, case_ids: pd.Index) -> pd.DataFrame:
@@ -103,10 +121,21 @@ class CaseExplorerWidget(QWidget):
         self.trace_table = make_table()
         self.trace_table.verticalHeader().hide()  # sudah ada kolom "no"
 
+        # Tab "Semua event": seluruh event log aktif (data event hasil filter).
+        self.events_label = QLabel()
+        self.events_label.setWordWrap(True)
+        self.events_attributes_check = QCheckBox("Tampilkan atribut lain")
+        self.events_attributes_check.toggled.connect(self._mark_events_dirty)
+        self.events_table = make_table()
+        self.events_table.verticalHeader().hide()
+        self._events_dirty = True
+        self.view_tabs = QTabWidget()
+
         self._build_layout()
         self.source_combo.currentIndexChanged.connect(self._refresh_list)
         self.search_edit.textChanged.connect(self._refresh_list)
         self.case_table.selectionModel().selectionChanged.connect(self._on_case_selected)
+        self.view_tabs.currentChanged.connect(self._refresh_events_if_visible)
         self.clear()
 
     def _build_layout(self) -> None:
@@ -132,11 +161,28 @@ class CaseExplorerWidget(QWidget):
         # Daftar case butuh ~680 px agar kelima kolom terlihat tanpa digeser.
         splitter.setSizes([680, 620])
 
+        per_case = QWidget()
+        per_case_layout = QVBoxLayout(per_case)
+        per_case_layout.setContentsMargins(0, 4, 0, 0)
+        per_case_layout.addLayout(top)
+        per_case_layout.addWidget(splitter, 1)
+
+        events_top = QHBoxLayout()
+        events_top.addWidget(self.events_label, 1)
+        events_top.addWidget(self.events_attributes_check)
+        all_events = QWidget()
+        events_layout = QVBoxLayout(all_events)
+        events_layout.setContentsMargins(0, 4, 0, 0)
+        events_layout.addLayout(events_top)
+        events_layout.addWidget(self.events_table, 1)
+
+        self.view_tabs.addTab(per_case, TAB_PER_CASE)
+        self.view_tabs.addTab(all_events, TAB_ALL_EVENTS)
+
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("<h2>Case Explorer</h2>"))
         layout.addWidget(self.log_label)
-        layout.addLayout(top)
-        layout.addWidget(splitter, 1)
+        layout.addWidget(self.view_tabs, 1)
 
     # ------------------------------------------------------------ kontrak publik
     def set_log(self, df: pd.DataFrame, description: str | None = None) -> None:
@@ -160,6 +206,7 @@ class CaseExplorerWidget(QWidget):
         self._sources = {ALL_CASES: sorted(self._case_bounds)}
         self._clear_trace(HINT_SELECT)
         self._select_source(ALL_CASES)
+        self._mark_events_dirty()
 
     def clear(self) -> None:
         """Kosongkan log, semua daftar, pencarian, dan trace."""
@@ -171,6 +218,12 @@ class CaseExplorerWidget(QWidget):
         self.log_label.setText(HINT_NO_LOG)
         self._clear_trace(HINT_NO_LOG)
         self._select_source(None)
+        self._mark_events_dirty()
+
+    def show_all_events(self) -> None:
+        """Buka tab "Semua event"; tabel dibangun saat itu bila log berubah."""
+        self.view_tabs.setCurrentIndex(1)
+        self._refresh_events_if_visible()
 
     def show_cases(self, title: str, case_ids: Iterable[str]) -> None:
         """Tampilkan daftar case hasil analisis (boleh kosong bila hasilnya 0 case)."""
@@ -191,6 +244,7 @@ class CaseExplorerWidget(QWidget):
     def open_case(self, case_id: str) -> None:
         """Buka trace satu case dan pilih case itu di daftar."""
         case_id = str(case_id)
+        self.view_tabs.setCurrentIndex(0)
         if case_id not in self._case_bounds:
             self.case_table.clearSelection()
             self._clear_trace(
@@ -264,15 +318,7 @@ class CaseExplorerWidget(QWidget):
     def _trace_columns(self, trace: pd.DataFrame) -> list[str]:
         columns = [col for col in TRACE_COLUMNS if col in trace.columns]
         if self.all_attributes_check.isChecked():
-            # Atribut lain yang terisi pada trace ini; kolom internal (awalan "_") dilewati.
-            columns += [
-                col
-                for col in trace.columns
-                if col not in columns
-                and col != COL_CASE_ID
-                and not str(col).startswith("_")
-                and trace[col].notna().any()
-            ]
+            columns += _extra_columns(trace, columns)
         return columns
 
     def _show_trace(self, case_id: str) -> None:
@@ -288,13 +334,43 @@ class CaseExplorerWidget(QWidget):
         view.insert(0, "no", range(1, len(view) + 1))
         self._current_case = case_id
 
-        text = (
-            f"Trace {case_id}: {len(view):,} event, diurutkan menurut waktu (UTC); "
-            "jika waktunya sama, mengikuti urutan XES."
-        )
+        text = f"Trace {case_id}: {len(view):,} event pada log aktif, {ORDER_NOTE}"
         missing = [col for col in OPTIONAL_COLUMNS if col not in trace.columns]
         if missing:
             text += f" Atribut tidak ada di log: {', '.join(missing)}."
         self.trace_label.setText(text)
         show_dataframe(self.trace_table, view)
         self.trace_table.scrollToTop()
+
+    # -------------------------------------------------------------- semua event
+    def _mark_events_dirty(self, *_args) -> None:
+        self._events_dirty = True
+        self._refresh_events_if_visible()
+
+    def _refresh_events_if_visible(self, *_args) -> None:
+        # Dibangun hanya saat tab terlihat: log besar tidak memperlambat filter.
+        if self.view_tabs.currentIndex() == 1 and self._events_dirty:
+            self._show_all_events_table()
+
+    def _show_all_events_table(self) -> None:
+        self._events_dirty = False
+        df = self._df
+        if df is None:
+            self.events_label.setText(HINT_NO_LOG)
+            show_dataframe(self.events_table, pd.DataFrame())
+            return
+        # Per Case ID (urutan sama dengan daftar "Semua case"), lalu waktu; seri tetap urutan XES.
+        codes, case_ids = pd.factorize(df[COL_CASE_ID].astype(str), sort=True)
+        timestamps = pd.to_datetime(df[COL_TIMESTAMP], utc=True).to_numpy()
+        order = np.lexsort((timestamps, codes))
+        columns = [COL_CASE_ID, *[col for col in TRACE_COLUMNS if col in df.columns]]
+        if self.events_attributes_check.isChecked():
+            columns += _extra_columns(df, columns)
+        view = df.iloc[order][columns].reset_index(drop=True)
+        view.insert(0, "no", range(1, len(view) + 1))
+        self.events_label.setText(
+            f"Semua event log aktif: {len(view):,} event dari {len(case_ids):,} case, "
+            f"per Case ID lalu {ORDER_NOTE}"
+        )
+        show_dataframe(self.events_table, view)
+        self.events_table.scrollToTop()
