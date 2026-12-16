@@ -131,11 +131,13 @@ class StatisticsPanel(QWidget):
         self.activities_label = QLabel("<b>Statistik Aktivitas</b>")
         self.resources_label = QLabel("<b>Statistik Resource</b>")
         self.per_case_label = QLabel("<b>Durasi per Case</b>")
+        self.variants_label = QLabel("<b>Variant</b>")
 
         self.metrics_table = make_table()
         self.activities_table = make_table()
         self.resources_table = make_table()
         self.per_case_table = make_table()
+        self.variants_table = make_table()
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(
@@ -155,6 +157,7 @@ class StatisticsPanel(QWidget):
                 (self.metrics_label, self.metrics_table, 3),
                 (self.activities_label, self.activities_table, 4),
                 (self.resources_label, self.resources_table, 3),
+                (self.variants_label, self.variants_table, 3),
             )
         ):
             pane = QWidget()
@@ -164,7 +167,7 @@ class StatisticsPanel(QWidget):
             pane_layout.addWidget(table, 1)
             top_splitter.addWidget(pane)
             top_splitter.setStretchFactor(idx, stretch)
-        top_splitter.setSizes([420, 520, 420])
+        top_splitter.setSizes([350, 450, 350, 350])
 
         bottom_pane = QWidget()
         bottom_layout = QVBoxLayout(bottom_pane)
@@ -193,6 +196,7 @@ class StatisticsPanel(QWidget):
         self.activities_label.setText("<b>Statistik Aktivitas</b>")
         self.resources_label.setText("<b>Statistik Resource</b>")
         self.per_case_label.setText("<b>Durasi per Case</b>")
+        self.variants_label.setText("<b>Variant</b> (belum dihitung)")
 
         with QSignalBlocker(self.search_edit):
             self.search_edit.clear()
@@ -213,6 +217,62 @@ class StatisticsPanel(QWidget):
             self.per_case_table,
             pd.DataFrame(columns=STAGE2_PER_CASE_COLUMNS),
         )
+        show_dataframe(
+            self.variants_table,
+            pd.DataFrame(columns=["peringkat", "variant", "jumlah_case", "persentase", "case_ids"]),
+        )
+
+    def set_variants(self, ranking: Mapping[str, Any] | pd.DataFrame | None) -> None:
+        """Tampilkan ranking variant dari fungsi statistik bersama Husein."""
+        if ranking is None:
+            self.variants_label.setText("<b>Variant</b> (fungsi bersama belum tersedia)")
+            return
+        if isinstance(ranking, pd.DataFrame):
+            frame = ranking.copy()
+            rename = {
+                "rank": "peringkat",
+                "variant_label": "variant",
+                "case_count": "jumlah_case",
+                "case_percentage": "persentase",
+                "case_ids": "case_ids",
+            }
+            frame = frame.rename(columns=rename)
+            if "variant" not in frame.columns and "variant_tuple" in frame.columns:
+                frame["variant"] = frame["variant_tuple"].map(
+                    lambda value: " → ".join(map(str, value))
+                )
+            if "peringkat" not in frame.columns:
+                frame.insert(0, "peringkat", range(1, len(frame) + 1))
+            if "case_ids" not in frame.columns:
+                frame["case_ids"] = ""
+            columns = ["peringkat", "variant", "jumlah_case", "persentase", "case_ids"]
+            for column in columns:
+                if column not in frame.columns:
+                    frame[column] = None
+            frame = frame[columns]
+            show_dataframe(self.variants_table, frame)
+            total = int(frame["jumlah_case"].fillna(0).sum())
+            self.variants_label.setText(
+                f"<b>Variant</b> ({len(frame):,} variant, {total:,} case)"
+            )
+            return
+        variants = list(ranking.get("variants") or [])
+        total = sum(len(item.get("case_ids") or []) for item in variants)
+        rows = []
+        for rank, item in enumerate(variants, 1):
+            case_ids = [str(case_id) for case_id in item.get("case_ids", [])]
+            count = len(case_ids)
+            rows.append({
+                "peringkat": rank,
+                "variant": " → ".join(str(activity) for activity in item.get("variant", ())),
+                "jumlah_case": count,
+                "persentase": round(count / total * 100, 4) if total else 0.0,
+                "case_ids": ", ".join(case_ids),
+            })
+        show_dataframe(self.variants_table, pd.DataFrame(
+            rows, columns=["peringkat", "variant", "jumlah_case", "persentase", "case_ids"]
+        ))
+        self.variants_label.setText(f"<b>Variant</b> ({len(rows):,} variant, {total:,} case)")
 
     def set_statistics(
         self,

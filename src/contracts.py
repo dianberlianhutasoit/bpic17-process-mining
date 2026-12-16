@@ -160,3 +160,6 @@ class AppState:
     evaluation: EvaluationResult | None = None
     filter_specs: list[FilterSpec] = field(default_factory=list)
     revision_id: int = 0
+    models_by_algorithm: dict[str, DiscoveryResult] = field(default_factory=dict)
+    evaluations_by_algorithm: dict[str, EvaluationResult] = field(default_factory=dict)
+    evaluation_comparison: dict[str, Any] | None = None
