@@ -393,3 +393,66 @@ def test_toggle_without_open_case_does_nothing(explorer) -> None:
     explorer.all_attributes_check.setChecked(True)
     assert explorer.trace_label.text() == HINT_SELECT
     assert trace(explorer).empty
+
+
+# ------------------------------------------------- tab "Semua event" (UAS soal A)
+def events(widget: CaseExplorerWidget) -> pd.DataFrame:
+    return widget.events_table.model().dataframe
+
+
+def test_all_events_lists_every_event_per_case_then_time(explorer, df) -> None:
+    explorer.show_all_events()
+    view = events(explorer)
+    assert len(view) == len(df)
+    assert list(view.columns) == ["no", COL_CASE_ID, COL_TIMESTAMP, COL_ACTIVITY, COL_LIFECYCLE, COL_RESOURCE]
+    # Urutan Case ID sama dengan daftar "Semua case"; di dalam case menurut waktu,
+    # dan C10 (dua event bertimestamp sama) tetap mengikuti urutan file.
+    assert list(zip(view[COL_CASE_ID], view[COL_ACTIVITY])) == [
+        ("C1", "A_Create Application"),
+        ("C1", "W_Call after offers"),
+        ("C1", "O_Accepted"),
+        ("C10", "B_first"),
+        ("C10", "A_second"),
+        ("C2", "O_Cancelled"),
+        ("C2", "O_Accepted"),
+    ]
+    assert view["no"].tolist() == list(range(1, 8))
+    assert "7 event dari 3 case" in explorer.events_label.text()
+
+
+def test_all_events_is_built_only_when_visible(app, df) -> None:
+    widget = CaseExplorerWidget()
+    widget.set_log(df)
+    assert events(widget).empty  # tab "Per case" aktif: belum dibangun
+    widget.show_all_events()
+    assert len(events(widget)) == 7
+    # Log aktif berganti saat tab terlihat: tabel langsung ikut berganti.
+    widget.set_log(df[df[COL_CASE_ID] == "C2"])
+    assert events(widget)[COL_CASE_ID].unique().tolist() == ["C2"]
+    assert "2 event dari 1 case" in widget.events_label.text()
+
+
+def test_all_events_other_attributes_toggle(app, sepsis_like) -> None:
+    widget = CaseExplorerWidget()
+    widget.set_log(sepsis_like)
+    widget.show_all_events()
+    assert "org:group" not in events(widget).columns
+    widget.events_attributes_check.setChecked(True)
+    columns = list(events(widget).columns)
+    assert {"org:group", "Age"} <= set(columns)
+    assert "kosong" not in columns and "_orig_pos" not in columns
+    assert columns.count(COL_CASE_ID) == 1
+
+
+def test_clear_empties_all_events_tab(explorer) -> None:
+    explorer.show_all_events()
+    explorer.clear()
+    assert events(explorer).empty
+    assert explorer.events_label.text() == HINT_NO_LOG
+
+
+def test_open_case_returns_to_per_case_tab(explorer) -> None:
+    explorer.show_all_events()
+    explorer.open_case("C2")
+    assert explorer.view_tabs.currentIndex() == 0
+    assert "Trace C2: 2 event pada log aktif" in explorer.trace_label.text()

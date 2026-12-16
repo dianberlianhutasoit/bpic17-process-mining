@@ -39,7 +39,11 @@ from PySide6.QtWidgets import (
 )
 
 EXPORT_FORMATS = ("png", "svg")
-ALGORITHM_NAMES = {"alpha": "Alpha Miner", "inductive": "Inductive Miner"}
+ALGORITHM_NAMES = {
+    "alpha": "Alpha Miner",
+    "heuristics": "Heuristics Miner",
+    "inductive": "Inductive Miner",
+}
 
 HINT_NO_MODEL = "Belum ada model. Jalankan discovery untuk menampilkan Petri net."
 LEGEND = (
@@ -175,10 +179,11 @@ def describe_model(model: Mapping[str, Any]) -> str:
     if params:
         name += " (" + ", ".join(f"{k} = {v}" for k, v in params.items()) + ")"
     silent = sum(1 for t in net.transitions if t.label is None)
+    visible = len(net.transitions) - silent
     parts = [
         name,
-        f"{len(net.places)} place, {len(net.transitions)} transisi ({silent} silent), "
-        f"{len(net.arcs)} arc",
+        f"{len(net.places)} place, {len(net.transitions)} transisi "
+        f"({visible} visible, {silent} silent), {len(net.arcs)} arc",
         f"initial marking: {_format_marking(im)}",
         f"final marking: {_format_marking(fm)}",
     ]

@@ -22,12 +22,14 @@ from src.exporter import (
     NO_FILTER,
     STATISTICS_COLUMNS,
     SUMMARY_COLUMNS,
+    UTC_OFFSET_COLUMN,
     describe_filter,
     describe_filters,
     export_case_list_csv,
     export_filter_result_csv,
     export_statistics_csv,
     export_summary_csv,
+    export_xes,
 )
 from src.filter_engine import apply_filter
 from src.overview import compute_overview
@@ -261,10 +263,56 @@ def _text(path: str | Path) -> str:
             {"type": "eventually", "activity": "A", "second_activity": "B"},
             "eventually 'A' -> 'B'",
         ),
+        # Tipe filter UAS (kontrak docs/uas_contract.md)
+        ({"type": "starts_with", "activity": "A_SUBMITTED"}, "starts with 'A_SUBMITTED'"),
+        (
+            {"type": "contains", "activity": "O_ACCEPTED", "negate": True},
+            "NOT contains 'O_ACCEPTED'",
+        ),
+        ({"type": "contains", "activity": "X", "negate": False}, "contains 'X'"),
+        (
+            {"type": "event_activity", "prefix": "A_"},
+            "hanya event aktivitas berawalan 'A_'",
+        ),
+        (
+            {"type": "event_activity", "activities": ["A_X", "A_Y"]},
+            "hanya event aktivitas 'A_X', 'A_Y'",
+        ),
+        (
+            {"type": "event_lifecycle", "values": ["complete"]},
+            "hanya event lifecycle 'complete'",
+        ),
+        (
+            {"type": "case_attribute", "attribute": "case:AMOUNT_REQ", "min": 10000.0, "max": 20000},
+            "case:AMOUNT_REQ 10000..20000 (inklusif)",
+        ),
+        ({"type": "case_attribute", "attribute": "case:X", "min": 2.5}, "case:X >= 2.5"),
+        ({"type": "case_attribute", "attribute": "case:X", "max": 7}, "case:X <= 7"),
+        (
+            {"type": "case_attribute", "attribute": "case:Kind", "values": ["a", "b"]},
+            "case:Kind = 'a', 'b'",
+        ),
+        (
+            {"type": "time_range", "mode": "starts_in", "start": "2011-11-01", "end": "2011-11-30"},
+            "case dimulai 2011-11-01 s.d. 2011-11-30 (zona waktu asli)",
+        ),
+        (
+            {"type": "time_range", "mode": "contained", "start": "2011-11-01", "end": "2011-11-30", "negate": True},
+            "NOT case seluruhnya 2011-11-01 s.d. 2011-11-30 (zona waktu asli)",
+        ),
+        ({"type": "variant_top", "k": 5}, "top 5 variant"),
     ],
 )
 def test_describe_filter(spec, expected) -> None:
     assert describe_filter(spec) == expected
+
+
+def test_describe_filters_joins_uas_chain() -> None:
+    chain = [
+        {"type": "contains", "activity": "A_APPROVED"},
+        {"type": "contains", "activity": "O_ACCEPTED", "negate": True},
+    ]
+    assert describe_filters(chain) == "contains 'A_APPROVED' AND NOT contains 'O_ACCEPTED'"
 
 
 def test_describe_filters_chain_and_no_filter() -> None:
@@ -441,3 +489,88 @@ def test_filter_export_can_skip_event_file(chained, tmp_path) -> None:
     )
     assert [Path(p).name for p in written] == ["f.csv", "f_case.csv", "f_evidence.csv"]
     assert not (tmp_path / "f_event.csv").exists()
+
+
+# --------------------------------------------------------- ekspor XES (UAS A.1)
+AMOUNT = "case:AMOUNT_REQ"
+
+
+@pytest.fixture
+def xes_df() -> pd.DataFrame:
+    """Dua case; case 10 punya dua event dengan timestamp sama (urutan file harus tetap)."""
+    rows = [
+        ("10", "A_SUBMITTED", "2011-10-31 23:30:00+00:00", "complete", "112", "15000", 1.5),
+        ("10", "A_PARTLYSUBMITTED", "2011-10-31 23:30:00+00:00", "complete", None, "15000", None),
+        ("10", "A_DECLINED", "2011-11-02 08:00:00+00:00", "complete", "10910", "15000", None),
+        ("2", "A_SUBMITTED", "2011-03-27 00:30:00+00:00", "complete", "112", "9000", 2.0),
+    ]
+    df = pd.DataFrame(rows, columns=[*COLUMNS, AMOUNT, "score"])
+    df[COL_TIMESTAMP] = pd.to_datetime(df[COL_TIMESTAMP], utc=True)
+    return df
+
+
+def _reload(path: str):
+    from src.data_loader import load_xes
+
+    return load_xes(path)
+
+
+def _traces(df: pd.DataFrame) -> dict[str, list[str]]:
+    return {str(case): list(group[COL_ACTIVITY]) for case, group in df.groupby(COL_CASE_ID, sort=False)}
+
+
+def test_xes_round_trip_keeps_cases_events_and_attributes(xes_df, tmp_path) -> None:
+    path = export_xes(xes_df, tmp_path / "BPIC2012_A.xes")
+    loaded = _reload(path)
+    back = loaded.dataframe
+    assert (loaded.total_cases, loaded.total_events) == (2, 4)
+    # Pemutus seri timestamp: A_SUBMITTED tetap sebelum A_PARTLYSUBMITTED.
+    assert _traces(back) == _traces(xes_df)
+    by_case = back.groupby(COL_CASE_ID)[AMOUNT].first()
+    assert (str(by_case["10"]), str(by_case["2"])) == ("15000", "9000")
+    assert back[COL_TIMESTAMP].tolist() == xes_df[COL_TIMESTAMP].tolist()
+    assert back[COL_RESOURCE].isna().sum() == 1  # nilai kosong tidak berubah jadi teks "None"
+    assert back["score"].tolist()[0] == pytest.approx(1.5)
+
+
+def test_xes_gz_is_compressed_and_loadable(xes_df, tmp_path) -> None:
+    path = export_xes(xes_df, tmp_path / "sub.xes.gz")
+    assert Path(path).read_bytes()[:2] == b"\x1f\x8b"
+    assert _reload(path).total_events == 4
+
+
+def test_xes_drops_internal_columns(xes_df, tmp_path) -> None:
+    path = export_xes(xes_df.assign(_orig_pos=range(4), _ts_parsed=xes_df[COL_TIMESTAMP]), tmp_path / "a.xes")
+    text = Path(path).read_text(encoding="utf-8")
+    assert "_orig_pos" not in text and "_ts_parsed" not in text
+
+
+def test_xes_writes_timestamps_in_original_timezone(xes_df, tmp_path) -> None:
+    # Belanda: +01:00 di musim dingin, +02:00 setelah 27 Maret 2011 01:00 UTC.
+    with_offset = xes_df.assign(**{UTC_OFFSET_COLUMN: [60, 60, 60, 120]})
+    path = export_xes(with_offset, tmp_path / "a.xes")
+    text = Path(path).read_text(encoding="utf-8")
+    stamps = re.findall(r'<date key="time:timestamp" value="([^"]+)"', text)
+    assert "2011-11-01T00:30:00+01:00" in stamps  # 31 Okt 23:30 UTC = 1 Nov waktu asli
+    assert "2011-03-27T02:30:00+02:00" in stamps
+    assert UTC_OFFSET_COLUMN not in text  # offset tidak menjadi atribut event
+    assert _reload(path).dataframe[COL_TIMESTAMP].tolist() == xes_df[COL_TIMESTAMP].tolist()
+
+
+def test_xes_of_filtered_log_matches_filter_result(synthetic_df, tmp_path) -> None:
+    result = apply_filter(synthetic_df, CONTAINS_REVIEW)
+    loaded = _reload(export_xes(result["filtered_df"], tmp_path / "f.xes"))
+    assert loaded.total_cases == result["summary"]["matching_cases"]
+    assert loaded.total_events == result["summary"]["filtered_events"]
+
+
+@pytest.mark.parametrize("name", ["hasil.csv", "hasil.xml", "hasil"])
+def test_xes_rejects_other_extensions(xes_df, tmp_path, name) -> None:
+    with pytest.raises(ValueError, match=r"\.xes"):
+        export_xes(xes_df, tmp_path / name)
+    assert not (tmp_path / name).exists()
+
+
+def test_xes_rejects_empty_log(xes_df, tmp_path) -> None:
+    with pytest.raises(ValueError, match="kosong"):
+        export_xes(xes_df.iloc[0:0], tmp_path / "a.xes")
