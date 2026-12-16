@@ -16,6 +16,7 @@ import platform
 import re
 import time
 import xml.etree.ElementTree as stdlib_et
+from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -33,6 +34,7 @@ from src.constants import (
     COL_TIMESTAMP,
     DEFAULT_MISSING_RESOURCE_TOKENS,
 )
+from src.contracts import COL_UTC_OFFSET_MINUTES
 
 REQUIRED_COLUMNS: tuple[str, ...] = (
     COL_CASE_ID,
@@ -47,7 +49,6 @@ OPTIONAL_KEY_COLUMNS: tuple[str, ...] = (
 
 # Internal helper column storing each event's original XES UTC offset in minutes
 # while keeping `time:timestamp` strictly in UTC for cross-module compatibility.
-COL_UTC_OFFSET_MINUTES: str = "time:utc_offset_minutes"
 INTERNAL_COLUMNS: frozenset[str] = frozenset({COL_UTC_OFFSET_MINUTES})
 
 CASE_ATTR_TYPE_NUMERIC: str = "numeric"
@@ -301,69 +302,102 @@ def _extract_utc_offset_minutes_from_series(series: pd.Series) -> pd.Series:
         return pd.Series(dtype="int64", index=series.index)
 
     if isinstance(series.dtype, pd.DatetimeTZDtype):
-        if str(series.dt.tz) == "UTC":
-            return pd.Series(0, index=series.index, dtype="int64")
         local_naive = series.dt.tz_localize(None)
         utc_naive = series.dt.tz_convert("UTC").dt.tz_localize(None)
         mins = (local_naive - utc_naive).dt.total_seconds() / 60.0
-        return mins.fillna(0.0).round().astype("int64")
+        return mins.where(mins.between(-1439, 1439) & (mins % 1 == 0)).astype("Int64")
 
-    if pd.api.types.is_datetime64_any_dtype(series):
-        return pd.Series(0, index=series.index, dtype="int64")
-
-    offsets = [parse_iso_offset_minutes(val) for val in series.tolist()]
-    return pd.Series(offsets, index=series.index, dtype="int64")
+    offsets = [_known_utc_offset(value) for value in series]
+    return pd.Series(offsets, index=series.index, dtype="Int64")
 
 
-def _extract_xes_event_utc_offsets(file_path: Path) -> list[int]:
-    """Stream each `<event>`'s original `time:timestamp` UTC offset in minutes from XES XML.
+def _known_utc_offset(value: Any) -> int | None:
+    """Return an explicit whole-minute offset, including zero for explicit UTC."""
+    if isinstance(value, datetime) and not pd.isna(value):
+        offset = value.utcoffset()
+        if offset is not None:
+            seconds = offset.total_seconds()
+            if seconds % 60 == 0:
+                return int(seconds // 60)
+    elif isinstance(value, str) and _ISO_TZ_RE.search(value.strip()):
+        return parse_iso_offset_minutes(value)
+    return None
 
-    Ignores `<global>` defaults, trace-level `<date>` tags, and nested `<list>`
-    grandchildren while clearing elements on the fly for O(1) memory usage.
-    """
+
+def _extract_xes_event_utc_offsets(
+    file_path: Path, df: pd.DataFrame
+) -> tuple[np.ndarray, np.ndarray]:
+    """Match XML events by identity. Return offsets by PM4Py row and the XES row order."""
     try:
         from lxml import etree as xml_et  # type: ignore[import-not-found]
     except ImportError:
         xml_et = stdlib_et  # type: ignore[assignment]
 
     opener = gzip.open if file_path.name.lower().endswith(".gz") else open
-    offsets: list[int] = []
-    trace_depth = 0
-    in_event_depth = 0
-    current_offset = 0
+    offsets = np.full(len(df), np.nan)
+    source_order = np.empty(len(df), dtype=np.intp)
+    case_ids = df[COL_CASE_ID].astype("string").str.strip()
+    positions_by_case = df.groupby(case_ids, sort=False).indices
+    timestamps = _parse_timestamps_utc(df[COL_TIMESTAMP]).array
+    activities = df[COL_ACTIVITY].astype("string").str.strip().array
+    lifecycle = df[COL_LIFECYCLE].astype("string").array if COL_LIFECYCLE in df else None
+    resources = df[COL_RESOURCE].astype("string").array if COL_RESOURCE in df else None
+    cursor = 0
+
+    def fields(element):
+        return {child.get("key"): child.get("value") for child in element if child.get("key")}
+
+    def optional_value(column, pos):
+        return None if column is None or pd.isna(column[pos]) else column[pos]
 
     with opener(file_path, "rb") as fh:
-        for action, elem in xml_et.iterparse(fh, events=("start", "end")):
-            tag = elem.tag
-            if not isinstance(tag, str):
+        for _, trace in xml_et.iterparse(fh, events=("end",)):
+            if not isinstance(trace.tag, str) or trace.tag.rsplit("}", 1)[-1] != "trace":
                 continue
-            local = tag.rsplit("}", 1)[-1] if "}" in tag else tag
+            case_id = (fields(trace).get(COL_ACTIVITY) or "").strip()
+            events = [child for child in trace if isinstance(child.tag, str)
+                      and child.tag.rsplit("}", 1)[-1] == "event"]
+            trace.clear()
+            if not events:
+                continue
+            positions = positions_by_case.pop(case_id, ())
+            if len(positions) != len(events):
+                raise ValueError(f"Jumlah event pada case {case_id!r} berbeda antara XES dan PM4Py.")
 
-            if action == "start":
-                if local == "trace" and in_event_depth == 0:
-                    trace_depth += 1
-                elif local == "event" and trace_depth > 0 and in_event_depth == 0:
-                    in_event_depth = 1
-                    current_offset = 0
-                elif in_event_depth > 0:
-                    in_event_depth += 1
-                    if (
-                        in_event_depth == 2
-                        and local in ("date", "string")
-                        and elem.get("key") == COL_TIMESTAMP
-                    ):
-                        current_offset = parse_iso_offset_minutes(elem.get("value"))
-            else:
-                if in_event_depth > 0:
-                    in_event_depth -= 1
-                    if in_event_depth == 0:
-                        offsets.append(current_offset)
-                        elem.clear()
-                elif local == "trace" and trace_depth > 0:
-                    trace_depth -= 1
-                    if trace_depth == 0:
-                        elem.clear()
-    return offsets
+            by_identity = defaultdict(deque)
+            for pos in positions:
+                identity = (timestamps[pos], activities[pos], optional_value(lifecycle, pos),
+                            optional_value(resources, pos))
+                by_identity[identity].append(pos)
+
+            matched = []
+            original_offsets = {}
+            ambiguous = set()
+            for event in events:
+                attr = fields(event)
+                stamp = attr.get(COL_TIMESTAMP)
+                utc = pd.Timestamp(stamp)
+                if pd.isna(utc):
+                    raise ValueError(f"Timestamp event pada case {case_id!r} tidak tersedia.")
+                utc = utc.tz_localize("UTC") if utc.tzinfo is None else utc.tz_convert("UTC")
+                identity = (utc, (attr.get(COL_ACTIVITY) or "").strip(),
+                            attr.get(COL_LIFECYCLE), attr.get(COL_RESOURCE))
+                if not by_identity[identity]:
+                    raise ValueError(f"Identitas event pada case {case_id!r} berbeda antara XES dan PM4Py.")
+                offset = _known_utc_offset(stamp)
+                if original_offsets.setdefault(identity, offset) != offset:
+                    ambiguous.add(identity)
+                matched.append((identity, by_identity[identity].popleft()))
+
+            for identity, pos in matched:
+                offset = original_offsets[identity]
+                if identity not in ambiguous and offset is not None:
+                    offsets[pos] = offset
+                source_order[cursor] = pos
+                cursor += 1
+    if positions_by_case or cursor != len(df):
+        raise ValueError("Tidak semua event PM4Py memiliki pasangan dalam XES.")
+    return offsets, source_order
 
 
 def get_event_local_timestamps(df: pd.DataFrame) -> pd.Series:
@@ -371,6 +405,7 @@ def get_event_local_timestamps(df: pd.DataFrame) -> pd.Series:
 
     Uses ``df["time:utc_offset_minutes"]`` alongside UTC ``df["time:timestamp"]``
     when available, or extracts per-event offsets directly from ``df["time:timestamp"]``.
+    An unknown offset produces ``NaT``.
     ``df`` and ``df["time:timestamp"]`` are never mutated.
     """
     if COL_TIMESTAMP not in df.columns:
@@ -381,12 +416,8 @@ def get_event_local_timestamps(df: pd.DataFrame) -> pd.Series:
         return pd.Series(dtype="datetime64[ns]", index=df.index)
 
     if COL_UTC_OFFSET_MINUTES in df.columns:
-        offsets = (
-            pd.to_numeric(df[COL_UTC_OFFSET_MINUTES], errors="coerce")
-            .fillna(0)
-            .round()
-            .astype("int64")
-        )
+        offsets = pd.to_numeric(df[COL_UTC_OFFSET_MINUTES], errors="coerce")
+        offsets = offsets.where(offsets.between(-1439, 1439) & (offsets % 1 == 0))
     else:
         offsets = _extract_utc_offset_minutes_from_series(df[COL_TIMESTAMP])
 
@@ -396,8 +427,9 @@ def get_event_local_timestamps(df: pd.DataFrame) -> pd.Series:
         raise EventLogValidationError(
             f"Terdapat {bad_count:,} event dengan nilai '{COL_TIMESTAMP}' tidak valid."
         )
-    local_wall = utc_ts + pd.to_timedelta(offsets, unit="m")
-    return local_wall.dt.tz_localize(None)
+    utc_wall = utc_ts.dt.tz_localize(None)
+    offset_delta = pd.to_timedelta(offsets.astype("float64"), unit="m")
+    return utc_wall + offset_delta.dt.as_unit(utc_ts.dtype.unit)
 
 
 def _try_convert_case_series_to_numeric(series: pd.Series) -> tuple[pd.Series, bool]:
@@ -566,6 +598,14 @@ def _parse_timestamps_utc(series: pd.Series) -> pd.Series:
 def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
     """Inspect all columns, required/optional flags, case attribute types, lifecycle, and resources."""
     warnings: list[str] = []
+    has_timezone_offset = COL_UTC_OFFSET_MINUTES in df.columns
+    if has_timezone_offset:
+        unknown_offsets = int(df[COL_UTC_OFFSET_MINUTES].isna().sum())
+        has_timezone_offset = unknown_offsets == 0
+        if unknown_offsets:
+            warnings.append(
+                f"Offset zona waktu asli tidak dapat dipastikan untuk {unknown_offsets:,} event."
+            )
     raw_columns = [str(col) for col in df.columns]
     internal_columns = [col for col in raw_columns if col in INTERNAL_COLUMNS]
     all_columns = [col for col in raw_columns if col not in INTERNAL_COLUMNS]
@@ -631,7 +671,7 @@ def _inspect_attributes(df: pd.DataFrame) -> tuple[dict[str, Any], list[str]]:
         "all_columns": all_columns,
         "column_count": len(all_columns),
         "internal_columns": internal_columns,
-        "has_timezone_offset": COL_UTC_OFFSET_MINUTES in df.columns,
+        "has_timezone_offset": has_timezone_offset,
         "case_attributes": case_attributes,
         "case_attribute_types": case_attribute_types,
         "case_attribute_details": case_attribute_details,
@@ -678,6 +718,7 @@ def validate_event_log(
     normalize_timestamps: bool = True,
     sort_events: bool = False,
     copy: bool = True,
+    allow_unknown_offsets: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any], list[str]]:
     """Validate an event log DataFrame or PM4Py EventLog.
 
@@ -696,6 +737,9 @@ def validate_event_log(
         deterministic tie-breaker.
     copy : bool, default True
         Work on a defensive copy of the input DataFrame (never mutates caller log).
+    allow_unknown_offsets : bool, default False
+        Allow missing values in the offset column when the file importer cannot
+        verify the original offsets.
 
     Returns
     -------
@@ -767,17 +811,19 @@ def validate_event_log(
         if COL_UTC_OFFSET_MINUTES in df.columns:
             raw_offsets = df[COL_UTC_OFFSET_MINUTES]
             num_offsets = pd.to_numeric(raw_offsets, errors="coerce")
+            known_offsets = num_offsets.dropna()
             if (
-                raw_offsets.isna().any()
-                or num_offsets.isna().any()
-                or (num_offsets % 1 != 0).any()
-                or not num_offsets.between(-1439, 1439, inclusive="both").all()
+                (not allow_unknown_offsets and raw_offsets.isna().any())
+                or (raw_offsets.notna() & num_offsets.isna()).any()
+                or (known_offsets % 1 != 0).any()
+                or not known_offsets.between(-1439, 1439, inclusive="both").all()
             ):
                 raise EventLogValidationError(
                     f"Kolom '{COL_UTC_OFFSET_MINUTES}' harus berisi offset UTC bilangan bulat "
                     "dalam menit antara -1439 dan 1439 untuk setiap event."
                 )
-            df[COL_UTC_OFFSET_MINUTES] = num_offsets.astype("int64")
+            offset_dtype = "int64" if len(known_offsets) == len(df) else "Int64"
+            df[COL_UTC_OFFSET_MINUTES] = num_offsets.astype(offset_dtype)
         else:
             df[COL_UTC_OFFSET_MINUTES] = _extract_utc_offset_minutes_from_series(
                 df[COL_TIMESTAMP]
@@ -844,23 +890,16 @@ def _read_xes_with_pm4py(file_path: Path) -> pd.DataFrame:
                 f"PM4Py mengembalikan tipe data tidak terduga: {type(df).__name__}"
             )
 
-    if not df.empty and COL_TIMESTAMP in df.columns and COL_UTC_OFFSET_MINUTES not in df.columns:
-        ts_col = df[COL_TIMESTAMP]
-        pm4py_preserved_offset = (
-            isinstance(ts_col.dtype, pd.DatetimeTZDtype) and str(ts_col.dt.tz) != "UTC"
-        ) or not pd.api.types.is_datetime64_any_dtype(ts_col)
-        if pm4py_preserved_offset:
-            df[COL_UTC_OFFSET_MINUTES] = _extract_utc_offset_minutes_from_series(ts_col)
-        else:
-            try:
-                offsets = _extract_xes_event_utc_offsets(file_path)
-                if len(offsets) == len(df):
-                    df[COL_UTC_OFFSET_MINUTES] = pd.Series(
-                        offsets, index=df.index, dtype="int64"
-                    )
-            except Exception:
-                # Fallback gracefully if custom XML stream hits non-standard syntax
-                pass
+    if not df.empty and all(column in df.columns for column in REQUIRED_COLUMNS):
+        try:
+            offsets, order = _extract_xes_event_utc_offsets(file_path, df)
+            if not np.array_equal(order, np.arange(len(df))):
+                df = df.iloc[order].reset_index(drop=True)
+                offsets = offsets[order]
+        except (OSError, SyntaxError, ValueError, EventLogValidationError):
+            # PM4Py timestamps may already be UTC. Keep the actual origin unknown.
+            offsets = np.full(len(df), np.nan)
+        df[COL_UTC_OFFSET_MINUTES] = pd.array(offsets, dtype="Int64")
     return df
 
 
@@ -939,6 +978,7 @@ def load_xes(
         normalize_timestamps=True,
         sort_events=True,
         copy=False,
+        allow_unknown_offsets=True,
     )
 
     total_events = int(len(df))

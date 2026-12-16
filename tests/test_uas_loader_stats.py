@@ -18,11 +18,13 @@ from src.constants import (
     COL_ACTIVITY,
     COL_CASE_ID,
     COL_LIFECYCLE,
+    COL_RESOURCE,
     COL_TIMESTAMP,
 )
 from src.data_loader import (
     COL_UTC_OFFSET_MINUTES,
     EventLogValidationError,
+    _extract_xes_event_utc_offsets,
     get_event_local_timestamps,
     get_lifecycle_values,
     inspect_case_attributes,
@@ -31,6 +33,7 @@ from src.data_loader import (
     parse_iso_offset_minutes,
     validate_event_log,
 )
+from src.filter_engine import apply_filter
 from src.overview import (
     VARIANT_STATS_COLUMNS,
     build_statistics,
@@ -154,6 +157,60 @@ def test_load_xes_keeps_original_offset_and_utc_timestamp(tmp_path, gzip_output)
     assert loaded.attributes["has_timezone_offset"] is True
 
 
+@pytest.mark.parametrize("gzip_output", [False, True])
+def test_xes_matches_event_identity_and_restores_xml_order_on_utc_ties(tmp_path, gzip_output) -> None:
+    path = _write_xes(
+        tmp_path / ("identity.xes.gz" if gzip_output else "identity.xes"),
+        [("K1", {}, [
+            ("A", "2011-11-01T00:30:00+01:00", "START"),
+            ("A", "2011-10-31T23:30:00Z", "COMPLETE"),
+            ("B", "2011-11-01T01:30:00+02:00", "COMPLETE"),
+        ])],
+        gzip_output=gzip_output,
+    )
+    df = load_xes(path).dataframe
+    assert df[COL_TIMESTAMP].nunique() == 1
+    assert df[COL_UTC_OFFSET_MINUTES].tolist() == [60, 0, 120]
+    reversed_rows = df.iloc[::-1]
+    offsets, order = _extract_xes_event_utc_offsets(path, reversed_rows)
+    assert offsets.tolist() == [120, 0, 60]
+    assert order.tolist() == [2, 1, 0]
+    assert reversed_rows.iloc[order][COL_LIFECYCLE].tolist() == ["START", "COMPLETE", "COMPLETE"]
+    ranking = compute_variants(df)
+    assert ranking["variants"][0]["variant"] == ("A", "A", "B")
+    assert apply_filter(df, {"type": "variant_top", "k": 1})["case_ids"] == ["K1"]
+
+
+def test_xes_does_not_substitute_utc_for_missing_offset(tmp_path) -> None:
+    path = _write_xes(tmp_path / "unknown.xes", [("K1", {}, [
+        ("A", "2011-11-01T01:00:00Z", "COMPLETE"),
+        ("B", "2011-11-01T02:00:00", "COMPLETE"),
+    ])])
+    loaded = load_xes(path)
+    df = loaded.dataframe
+    assert df[COL_UTC_OFFSET_MINUTES].iloc[0] == 0
+    assert pd.isna(df[COL_UTC_OFFSET_MINUTES].iloc[1])
+    assert pd.isna(get_event_local_timestamps(df).iloc[1])
+    assert not loaded.attributes["has_timezone_offset"]
+    assert not build_statistics(df)["summary"]["has_timezone_offset"]
+    assert any("Offset zona waktu asli" in warning for warning in loaded.warnings)
+    with pytest.raises(ValueError, match=COL_UTC_OFFSET_MINUTES):
+        apply_filter(df, {"type": "time_range", "mode": "starts_in",
+                          "start": "2011-11-01", "end": "2011-11-30"})
+
+
+def test_xes_offset_requires_matching_resource_and_handles_ambiguous_occurrences(tmp_path) -> None:
+    path = _write_xes(tmp_path / "ambiguous.xes", [("K1", {}, [
+        ("A", "2011-11-01T00:30:00+01:00", "COMPLETE"),
+        ("A", "2011-10-31T23:30:00Z", "COMPLETE"),
+    ])])
+    df = load_xes(path).dataframe
+    assert df[COL_UTC_OFFSET_MINUTES].isna().all()
+    assert len(df) == 2
+    with pytest.raises(ValueError, match="Identitas event"):
+        _extract_xes_event_utc_offsets(path, df.assign(**{COL_RESOURCE: "other"}))
+
+
 def test_local_timestamps_follow_xes_text_not_utc(tmp_path) -> None:
     path = _write_xes(
         tmp_path / "lokal.xes",
@@ -188,6 +245,14 @@ def test_local_timestamps_do_not_mutate_input(tmp_path) -> None:
     snapshot = df.copy(deep=True)
     get_event_local_timestamps(df)
     pd.testing.assert_frame_equal(df, snapshot)
+
+
+def test_local_timestamps_keep_nanosecond_precision() -> None:
+    df = pd.DataFrame({
+        COL_TIMESTAMP: pd.array(["2011-10-31T23:30:00.000000001Z"], dtype="datetime64[ns, UTC]"),
+        COL_UTC_OFFSET_MINUTES: [60],
+    })
+    assert get_event_local_timestamps(df).iloc[0] == pd.Timestamp("2011-11-01T00:30:00.000000001")
 
 
 def test_offset_column_is_derived_for_dataframe_input() -> None:

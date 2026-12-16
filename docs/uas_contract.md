@@ -7,12 +7,12 @@ Filter engine mendukung A1–A7 melalui `apply_filter(df, spec, *, original_case
 | Penanggung jawab | Ruang lingkup |
 | --- | --- |
 | Dian | `src/filter_engine.py`, `src/contracts.py`, `docs/uas_contract.md`, `tests/test_filter_engine.py` |
-| Husein | Loader dan statistik. Format offset dan interface variant di bawah ini masih menunggu konfirmasi dan integrasi. |
+| Husein | Loader dan statistik, termasuk offset per event dan ranking variant bersama. |
 | Nata | Panel filter, AppState, GUI dan alur Case Explorer. GUI menentukan tindakan saat hasil kosong serta tampilan persentase terhadap log awal. |
 | Shakila | Ekspor XES dan pengujian independen terhadap dataset BPIC2012. |
 | Tio | Discovery dan evaluasi sesuai kontrak Tahap 2. |
 
-Pembagian tanggung jawab dan perilaku filter pada spesifikasi UAS menjadi dasar implementasi. Nama kolom offset, bentuk hasil variant, aturan seri variant, dan interpretasi `intersecting` di bawah ini masih berupa usulan integrasi dengan Husein.
+Pembagian tanggung jawab dan perilaku filter pada spesifikasi UAS menjadi dasar implementasi. Loader, statistik, dan filter engine memakai kontrak offset dan ranking variant di bawah ini.
 
 ## Format spec dan validasi
 
@@ -45,18 +45,22 @@ Untuk `case_attribute`, satu nilai non-null yang tersebar pada sebagian baris sa
 
 ## Tanggal lokal dan offset asli
 
-Usulan interface loader Husein memakai `time:utc_offset_minutes` per event, yaitu offset asli terhadap UTC dalam menit bulat antara −1439 dan 1439. `0` menyatakan offset UTC yang asli. Offset positif ditambahkan ke UTC, misalnya `20:00Z` dengan `+300` menjadi `01:00` pada tanggal berikutnya. Loader perlu mempertahankan pasangan timestamp UTC dan offset asli pada setiap baris, termasuk saat pengurutan. Kolom hilang atau offset null, pecahan, atau di luar rentang menghasilkan `ValueError`. Tidak ada penggantian dengan tanggal UTC.
+Loader menyediakan `time:utc_offset_minutes` per event, yaitu offset asli terhadap UTC dalam menit bulat antara −1439 dan 1439. `0` menyatakan offset UTC yang diketahui. Nilai kosong menandakan offset yang tidak dapat dipastikan. Offset positif ditambahkan ke UTC, misalnya `20:00Z` dengan `+300` menjadi `01:00` pada tanggal berikutnya.
+
+Untuk `.xes` dan `.xes.gz`, loader mencocokkan event XML ke baris PM4Py berdasarkan Case ID, timestamp UTC, aktivitas, lifecycle, dan resource. Urutan event dalam XML menjadi tie-breaker untuk timestamp UTC yang sama. Timestamp tanpa zona, identitas event yang tidak dapat dicocokkan, atau event identik dengan offset yang bertentangan dapat menghasilkan offset kosong dan peringatan pada hasil impor. `has_timezone_offset` menyatakan bahwa seluruh event pada log yang diperiksa memiliki offset. `time_range` menghasilkan `ValueError` jika kolom tidak tersedia atau ada offset kosong, pecahan, atau di luar rentang pada log aktif.
 
 - `starts_in` dan `ends_in` menguji tanggal lokal dari event pertama dan terakhir dalam urutan trace UTC.
 - `contained` menguji tanggal lokal setiap event. Kedua batas mencakup tanggalnya secara penuh.
-- `intersecting` memakai usulan interval dari tanggal lokal minimum hingga maksimum seluruh event suatu case. Hari di antara keduanya termasuk meski tidak memiliki event. Jika offset berubah, event pertama atau terakhir secara UTC belum tentu menghasilkan tanggal lokal minimum atau maksimum. Definisi ini menguji interval tanggal kalender dan belum mewakili interval kontinu dalam satu zona waktu. Konfirmasi dengan Husein diperlukan.
-- Negasi `contained` lolos bila ada tanggal lokal sebelum `start` atau setelah `end`. Pada A6, case yang dimulai pada 1 November pukul 00.45 lokal (`23:45Z`, offset `+60`) dapat memiliki event berikutnya pada 31 Oktober pukul 23.00 lokal (`00:00Z`, offset `−60`). Case itu lolos rantai A6 meski seluruh event berikutnya masih bertanggal Oktober atau November. Periksa BPIC2012 setelah integrasi loader untuk memastikan apakah ada case yang lolos hanya karena tanggal lokal sebelum November.
+- `intersecting` memakai interval dari tanggal lokal minimum hingga maksimum seluruh event suatu case. Hari di antara keduanya termasuk meski tidak memiliki event. Jika offset berubah, event pertama atau terakhir secara UTC belum tentu menghasilkan tanggal lokal minimum atau maksimum.
+- Negasi `contained` lolos bila ada tanggal lokal sebelum `start` atau setelah `end`. Pada BPIC2012, A6 menemukan 2.940 case, 54.772 event, 24 aktivitas, dan 1.037 variant yang dimulai pada November lokal. Hasil negasi `contained` dan pembanding XML untuk event setelah November memilih himpunan 666 Case ID yang sama. Case `190311`, `190314`, `190317`, dan `190320` berada di luar November lokal.
 
-## Interface variant dengan Husein
+## Ranking variant bersama
 
-Usulan fungsi bersama di modul statistik adalah `src.overview.compute_variants(df) -> VariantRanking`. Fungsi menerima log aktif tanpa mutasi. Hasilnya berupa `{"variants": [...], "tie_breaker": "<aturan aktual>"}` dengan `variants: list[RankedVariant]` dan `tie_breaker: str`. Setiap entri memakai `variant: tuple[str, ...]` dan `case_ids: list[str]`. Setiap Case ID input muncul tepat satu kali di seluruh ranking dengan representasi string yang sama seperti `apply_filter()`. Satu entri mewakili satu urutan aktivitas. Frekuensi berasal dari jumlah Case ID dalam entri. Urutan aktivitas memakai timestamp UTC lalu posisi baris input dan mempertahankan pengulangan aktivitas. Input kosong menghasilkan daftar variant kosong.
+`src.overview.compute_variants(df)` menerima log aktif tanpa mutasi. Hasil produksi berisi `variants: list[RankedVariant]`, `tie_breaker: str`, `table: pd.DataFrame`, `total_cases: int`, dan `variant_count: int`. `table` memiliki kolom `rank`, `variant`, `case_count`, dan `case_percentage`.
 
-Fungsi statistik menyerahkan entri dalam urutan ranking final. Usulan ranking adalah frekuensi menurun, lalu tuple aktivitas secara leksikografis menaik saat seri. Husein perlu mengonfirmasi aturan itu. Engine mengambil `k` entri pertama, atau semua entri bila `k` melampaui jumlah variant. Engine mencatat aturan dari penyedia pada `metadata["variant_tie_breaker"]`. Fungsi statistik belum tersedia pada branch ini. `variant_top` melaporkan dependency tersebut lewat `ValueError` saat dipanggil dan pengujian unit memakai test double.
+Setiap entri berisi `variant: tuple[str, ...]`, `case_ids: list[str]`, `rank: int`, `case_count: int`, `case_percentage: float`, dan `variant_label: str`. Setiap Case ID input muncul sekali dalam ranking. Urutan aktivitas memakai timestamp UTC lalu posisi baris input dan mempertahankan pengulangan aktivitas. Input kosong menghasilkan daftar variant kosong.
+
+Ranking diurutkan berdasarkan jumlah case menurun, kemudian tuple aktivitas secara leksikografis menaik saat seri. Engine mengambil paling banyak `k` entri pertama dan mencatat aturan pada `metadata["variant_tie_breaker"]`. Validasi produksi BPIC2012 menghasilkan 4.366 variant pada log asli. Lima variant teratas berfrekuensi 3.429, 1.872, 271, 209, dan 160, dengan total 5.941 case, 26.897 event, dan 6 aktivitas. Seluruh 5.941 case mengandung `A_DECLINED`.
 
 ## Return contract dan error handling
 

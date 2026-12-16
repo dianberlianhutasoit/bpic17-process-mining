@@ -92,13 +92,20 @@ class RankedVariant(TypedDict):
 
     variant: tuple[str, ...]
     case_ids: list[str]
+    rank: NotRequired[int]
+    case_count: NotRequired[int]
+    case_percentage: NotRequired[float]
+    variant_label: NotRequired[str]
 
 
 class VariantRanking(TypedDict):
-    """Proposed result of ``src.overview.compute_variants(df)``."""
+    """Shared ranking from ``src.overview.compute_variants(df)``."""
 
     variants: list[RankedVariant]
     tie_breaker: str
+    table: NotRequired[pd.DataFrame]
+    total_cases: NotRequired[int]
+    variant_count: NotRequired[int]
 
 
 class DiscoveryMetadata(TypedDict):
