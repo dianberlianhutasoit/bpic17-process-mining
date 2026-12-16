@@ -9,10 +9,10 @@ from pm4py.objects.petri_net.obj import Marking, PetriNet
 
 from src.constants import COL_ACTIVITY, COL_CASE_ID, COL_TIMESTAMP
 from src.contracts import DiscoveryMetadata, DiscoveryResult
-from src.discovery import DiscoveryError, discover_model, prepare_event_log
+from src.discovery import DiscoveryError, discover_model, model_structure, prepare_event_log
 
 
-@pytest.mark.parametrize("algorithm", ["alpha", "inductive"])
+@pytest.mark.parametrize("algorithm", ["alpha", "heuristics", "inductive"])
 def test_returns_petri_net_markings_and_metadata(synthetic_df, algorithm) -> None:
     model = discover_model(synthetic_df, algorithm)
     assert set(model.keys()) == set(DiscoveryResult.__annotations__.keys())
@@ -26,12 +26,19 @@ def test_returns_petri_net_markings_and_metadata(synthetic_df, algorithm) -> Non
     assert meta["event_count"] == len(synthetic_df)
     assert meta["discovery_seconds"] >= 0
     assert meta["pm4py_version"] == pm4py.__version__
+    assert meta["structure"] == model_structure(model["net"])
+    assert set(meta["structure"]) == {
+        "places", "visible_transitions", "silent_transitions", "arcs"
+    }
 
 
 def test_parameters_recorded_per_algorithm(synthetic_df) -> None:
     assert discover_model(synthetic_df, "alpha")["metadata"]["parameter"] == {}
     inductive = discover_model(synthetic_df, "Inductive Miner")
     assert inductive["metadata"]["parameter"] == {"noise_threshold": 0.0}
+    heuristics = discover_model(synthetic_df, "Heuristics Miner")
+    assert heuristics["metadata"]["parameter"] == {}
+    assert heuristics["metadata"]["parameter_description"] == "pengaturan default"
 
 
 def test_visible_transitions_come_from_the_log(synthetic_df) -> None:
@@ -63,7 +70,7 @@ def test_preprocessing_sorts_by_time_and_keeps_tie_order() -> None:
     assert list(prepare_event_log(df)[COL_ACTIVITY]) == ["tie_first", "tie_second", "late"]
 
 
-@pytest.mark.parametrize("algorithm", ["heuristic", "", None])
+@pytest.mark.parametrize("algorithm", ["unsupported", "", None])
 def test_unknown_algorithm_is_rejected(synthetic_df, algorithm) -> None:
     with pytest.raises(DiscoveryError):
         discover_model(synthetic_df, algorithm)

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 from src.constants import COL_ACTIVITY, COL_CASE_ID, COL_TIMESTAMP
 from src.contracts import EvaluationResult
 from src.discovery import discover_model
-from src.evaluation import METRIC_NAMES, EvaluationError, evaluate_model
+from src.evaluation import METRIC_NAMES, EvaluationError, compare_models, evaluate_model
 from src.evaluation_panel import EvaluationPanel
 
 
@@ -67,7 +67,7 @@ def test_perfect_sequence_model() -> None:
     assert 0 <= result["simplicity"] <= 1
 
 
-@pytest.mark.parametrize("algorithm", ["alpha", "inductive"])
+@pytest.mark.parametrize("algorithm", ["alpha", "heuristics", "inductive"])
 def test_values_equal_direct_pm4py_calls(synthetic_df, algorithm) -> None:
     model = discover_model(synthetic_df, algorithm)
     result = evaluate_model(synthetic_df, model)
@@ -123,7 +123,7 @@ def test_soundness_timeout_gives_not_available(synthetic_df) -> None:
     result = evaluate_model(synthetic_df, model, soundness_timeout=0.01)
     assert result["soundness"] is None
     assert result["errors"][0].startswith("soundness: TimeoutError")
-    assert all(result[name] is not None for name in METRIC_NAMES)
+    assert all(result[name] is not None for name in METRIC_NAMES if name != "soundness")
 
 
 def test_works_without_console(synthetic_df, monkeypatch) -> None:
@@ -158,6 +158,20 @@ def test_different_log_snapshot_is_rejected(synthetic_df) -> None:
     model = discover_model(synthetic_df, "inductive")
     with pytest.raises(EvaluationError, match="discovery ulang"):
         evaluate_model(synthetic_df.iloc[:-1], model)
+
+
+def test_comparison_evaluates_three_models_on_same_log(synthetic_df) -> None:
+    result = compare_models(synthetic_df, soundness_timeout=None)
+    assert result["algorithms"] == ["alpha", "heuristics", "inductive"]
+    assert list(result["table"]) == list(METRIC_NAMES)
+    assert all(set(result["table"][metric]) == set(result["algorithms"]) for metric in METRIC_NAMES)
+    assert all(set(result["details"][name]) == set(EvaluationResult.__annotations__) for name in result["algorithms"])
+
+
+def test_comparison_rejects_missing_model(synthetic_df) -> None:
+    models = {name: discover_model(synthetic_df, name) for name in ("alpha", "inductive")}
+    with pytest.raises(EvaluationError, match="heuristics"):
+        compare_models(synthetic_df, models)
 
 
 def test_panel_shows_values_na_and_clears(app) -> None:

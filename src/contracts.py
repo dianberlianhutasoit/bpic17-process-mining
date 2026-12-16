@@ -74,8 +74,10 @@ class DiscoveryMetadata(TypedDict):
 
     algorithm: str
     parameter: dict[str, Any]
+    parameter_description: str | None
     case_count: int
     event_count: int
+    structure: dict[str, int]
     discovery_seconds: float
     pm4py_version: str
 
@@ -99,6 +101,14 @@ class EvaluationResult(TypedDict):
     generalization: float | None
     simplicity: float | None
     errors: list[str]
+
+
+class ModelComparisonResult(TypedDict):
+    """Three-model metric matrix and detailed per-model diagnostics."""
+
+    algorithms: list[str]
+    table: dict[str, dict[str, Any]]
+    details: dict[str, EvaluationResult]
 
 
 @dataclass
