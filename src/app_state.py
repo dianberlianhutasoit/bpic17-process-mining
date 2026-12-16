@@ -21,6 +21,9 @@ def _invalidate_results(state: AppState) -> None:
     """Buang model dan evaluasi yang bergantung pada log lama."""
     state.active_model = None
     state.evaluation = None
+    state.models_by_algorithm.clear()
+    state.evaluations_by_algorithm.clear()
+    state.evaluation_comparison = None
 
 
 def is_current(state: AppState, revision_id: int) -> bool:
@@ -89,6 +92,11 @@ def set_model(state: AppState, revision_id: int, model: dict[str, Any]) -> bool:
     if not is_current(state, revision_id):
         return False
     state.active_model = model
+    algorithm = str((model.get("metadata") or {}).get("algorithm", ""))
+    if algorithm:
+        state.models_by_algorithm[algorithm] = model
+        state.evaluations_by_algorithm.pop(algorithm, None)
+    state.evaluation_comparison = None
     state.evaluation = None
     return True
 
@@ -98,6 +106,38 @@ def set_evaluation(state: AppState, revision_id: int, evaluation: dict[str, Any]
     if not is_current(state, revision_id) or state.active_model is None:
         return False
     state.evaluation = evaluation
+    algorithm = str((state.active_model.get("metadata") or {}).get("algorithm", ""))
+    if algorithm:
+        state.evaluations_by_algorithm[algorithm] = evaluation
+    return True
+
+
+def set_model_for_algorithm(
+    state: AppState, revision_id: int, algorithm: str, model: dict[str, Any]
+) -> bool:
+    """Simpan discovery per algoritma hanya untuk revisi log yang aktif."""
+    if not is_current(state, revision_id):
+        return False
+    state.models_by_algorithm[algorithm] = model
+    state.active_model = model
+    state.evaluation = None
+    state.evaluations_by_algorithm.pop(algorithm, None)
+    state.evaluation_comparison = None
+    return True
+
+
+def set_evaluation_comparison(
+    state: AppState, revision_id: int, comparison: dict[str, Any]
+) -> bool:
+    """Simpan hasil evaluasi semua algoritma untuk revisi aktif."""
+    if not is_current(state, revision_id):
+        return False
+    details = comparison.get("details") or {}
+    state.evaluations_by_algorithm = {
+        str(name): result for name, result in details.items()
+    }
+    state.evaluation_comparison = comparison
+    state.evaluation = None
     return True
 
 

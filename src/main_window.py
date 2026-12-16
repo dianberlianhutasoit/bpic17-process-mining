@@ -1,3 +1,4 @@
+# File: C:\proyek\bpic17-process-mining\src\main_window.py
 """Jendela utama Tahap 2: aplikasi process mining general-purpose.
 
 Alur: Import -> Statistics -> Filter -> Cases -> Reset -> Discovery -> Evaluation.
@@ -45,7 +46,7 @@ from PySide6.QtWidgets import (
 from src import app_state, exporter
 from src.case_explorer import CaseExplorerWidget
 from src.contracts import AppState
-from src.data_loader import LoadedEventLog, open_xes_file_dialog
+from src.data_loader import LoadedEventLog, get_event_local_timestamps, open_xes_file_dialog
 from src.discovery import discover_model
 from src.evaluation import evaluate_model
 from src.evaluation_panel import EvaluationPanel
@@ -60,6 +61,7 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 ALGORITHMS: tuple[tuple[str, str], ...] = (
     ("Alpha Miner", "alpha"),
+    ("Heuristics Miner", "heuristics"),
     ("Inductive Miner", "inductive"),
 )
 # Di atas ambang ini, ekspor seluruh event case lolos ditanyakan dulu (file bisa ratusan MB).
@@ -171,9 +173,12 @@ class MainWindow(QMainWindow):
         self.act_export_stats.triggered.connect(self.on_export_statistics)
         self.act_export_filter = QAction("Ekspor hasil filter terakhir (CSV)...", self)
         self.act_export_filter.triggered.connect(self.on_export_filter)
+        self.act_export_xes = QAction("Ekspor log aktif (XES)...", self)
+        self.act_export_xes.triggered.connect(self.on_export_xes)
         export_menu = QMenu(self)
         export_menu.addAction(self.act_export_stats)
         export_menu.addAction(self.act_export_filter)
+        export_menu.addAction(self.act_export_xes)
         self.btn_export = QToolButton()
         self.btn_export.setText("Export")
         self.btn_export.setMenu(export_menu)
@@ -253,7 +258,7 @@ class MainWindow(QMainWindow):
     def _build_evaluation_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.btn_evaluate = QPushButton("Jalankan evaluasi model aktif")
+        self.btn_evaluate = QPushButton("Evaluasi ketiga algoritma")
         self.eval_status = QLabel(NO_EVALUATION_TEXT)
         self.eval_status.setWordWrap(True)
         row = QHBoxLayout()
@@ -276,12 +281,17 @@ class MainWindow(QMainWindow):
         self.act_reset.setEnabled(not busy and bool(self.state.filter_specs))
         self.act_export_stats.setEnabled(not busy and self.stats is not None)
         self.act_export_filter.setEnabled(not busy and self.last_filter_result is not None)
+        self.act_export_xes.setEnabled(not busy and self.state.active_df is not None)
         self.filter_panel.set_busy(busy)
         self.btn_discover.setEnabled(not busy and has_log)
         self.algorithm_combo.setEnabled(not busy)
         inductive = self.algorithm_combo.currentData() == "inductive"
         self.noise_spin.setEnabled(not busy and inductive)
-        self.btn_evaluate.setEnabled(not busy and self.state.active_model is not None)
+        from src import evaluation as evaluation_module
+        can_compare = callable(getattr(evaluation_module, "compare_models", None))
+        self.btn_evaluate.setEnabled(
+            not busy and (has_log if can_compare else self.state.active_model is not None)
+        )
 
     # ------------------------------------------------------------------ worker
     def _start_worker(self, worker: QThread) -> None:
@@ -423,9 +433,34 @@ class MainWindow(QMainWindow):
         df = self.state.active_df
         if df is None:
             return
-        self._run_task("statistics", lambda: build_statistics(df), "Menghitung statistik log aktif...")
+        def compute():
+            from src import overview
+
+            stats_result = build_statistics(df)
+            ranking = (stats_result.get("summary") or {}).get("variants")
+            if ranking is None:
+                variant_fn = getattr(overview, "compute_variants", None)
+                ranking = variant_fn(df) if callable(variant_fn) else None
+            local_date_bounds = None
+            if stats_result["summary"].get("has_timezone_offset") and not df.empty:
+                local = get_event_local_timestamps(df)
+                local_date_bounds = (local.min(), local.max())
+            return {"statistics": stats_result, "variants": ranking, "local_date_bounds": local_date_bounds}
+
+        self._run_task("statistics", compute, "Menghitung statistik log aktif...")
 
     def _handle_statistics(self, revision_id: int, stats: dict[str, Any]) -> None:
+        local_date_bounds = None
+        if "statistics" in stats and "variants" in stats:
+            ranking = stats["variants"]
+            local_date_bounds = stats.get("local_date_bounds")
+            stats = stats["statistics"]
+        else:
+            # Backward compatibility for direct handler calls and older worker results.
+            from src import overview
+
+            variant_fn = getattr(overview, "compute_variants", None)
+            ranking = variant_fn(self.state.active_df) if callable(variant_fn) and self.state.active_df is not None else None
         self.stats = stats
         chain = self.state.filter_specs
         description = exporter.describe_filters(chain)
@@ -434,7 +469,8 @@ class MainWindow(QMainWindow):
             dataset_name=self._dataset_name(),
             filter_description=description if chain else None,
         )
-        self.filter_panel.set_log(stats)
+        self.stats_panel.set_variants(ranking)
+        self.filter_panel.set_log(stats, local_date_bounds=local_date_bounds)
         self.filter_panel.set_active_filter(description, len(chain))
         self.explorer.set_log(self.state.active_df, f"Filter: {description}" if chain else None)
         summary = stats["summary"]
@@ -461,6 +497,7 @@ class MainWindow(QMainWindow):
         if summary["matching_cases"] == 0:
             # Hasil kosong valid (bukan error), tetapi log kosong tidak bisa dianalisis lebih lanjut.
             text = f"Filter {exporter.describe_filter(spec)}: tidak ada case yang lolos."
+            self.filter_panel.set_result_summary(summary, note="log aktif tidak diubah")
             self.status_label.setText(f"{text} Log aktif tidak diubah.")
             QMessageBox.information(self, "Tidak ada case", f"{text}\nLog aktif tidak diubah.")
             return
@@ -469,10 +506,17 @@ class MainWindow(QMainWindow):
         self.last_filter_result = result
         self.last_filter_chain = [dict(item) for item in self.state.filter_specs]
         self._clear_model_views()
+        self.filter_panel.set_result_summary(summary)
+        # Kalimat pertama tetap sama seperti sebelumnya; ditambah persentase terhadap input
+        # filter (soal yang menanyakan persentase dalam kelompok hasil) dan event yang dibuang.
         self._status_note = (
             f"{summary['matching_cases']:,} case lolos dari {summary['denominator_cases']:,} "
-            f"case log asal ({summary['percentage']:.4f}%)"
+            f"case log asal ({summary['percentage']:.4f}%)  |  "
+            f"dari {summary['input_cases']:,} case input filter: {summary['percentage_of_input']:.4f}%"
         )
+        removed = int(summary.get("removed_events", 0) or 0)
+        if removed:
+            self._status_note += f"  |  {removed:,} event dibuang"
         self._start_statistics()
 
     def on_reset_filters(self) -> None:
@@ -482,6 +526,7 @@ class MainWindow(QMainWindow):
         self.last_filter_result = None
         self.last_filter_chain = []
         self._clear_model_views()
+        self.filter_panel.set_result_summary(None)
         self._status_note = "Filter direset ke log asli"
         self._start_statistics()
 
@@ -522,9 +567,42 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- evaluasi
     def on_run_evaluation(self) -> None:
-        if self._busy() or self.state.active_model is None or self.state.active_df is None:
+        if self._busy() or self.state.active_df is None:
             return
+        from src import evaluation as evaluation_module
+
         df = self.state.active_df
+        compare_fn = getattr(evaluation_module, "compare_models", None)
+        if callable(compare_fn):
+            models = dict(self.state.models_by_algorithm)
+            displayed = self.state.active_model
+            if displayed is not None:
+                models[displayed["metadata"]["algorithm"]] = displayed
+            noise = float(self.noise_spin.value())
+
+            def compare():
+                for _, algorithm in ALGORITHMS:
+                    if algorithm not in models:
+                        models[algorithm] = discover_model(df, algorithm, noise)
+                return compare_fn(df, models=models)
+
+            self.state.evaluation = None
+            self.state.evaluations_by_algorithm.clear()
+            self.state.evaluation_comparison = None
+            self.eval_panel.clear()
+            self.eval_status.setText("Sedang mengevaluasi tiga algoritma...")
+            self._run_task(
+                "evaluation",
+                compare,
+                "Membandingkan evaluasi Alpha, Heuristics, dan Inductive...",
+            )
+            return
+        if self.state.active_model is None:
+            QMessageBox.information(
+                self, "Evaluasi belum tersedia",
+                "Fungsi perbandingan tiga algoritma dari modul Tio belum terintegrasi.",
+            )
+            return
         model = self.state.active_model
         self.state.evaluation = None
         self.eval_panel.clear()
@@ -536,6 +614,13 @@ class MainWindow(QMainWindow):
         )
 
     def _handle_evaluation(self, revision_id: int, result: dict[str, Any]) -> None:
+        if "algorithms" in result and "table" in result and "details" in result:
+            if not app_state.set_evaluation_comparison(self.state, revision_id, result):
+                return
+            self.eval_panel.set_comparison(result)
+            self.eval_status.setText("Evaluasi Alpha, Heuristics, dan Inductive selesai.")
+            self.status_label.setText("Perbandingan evaluasi selesai.")
+            return
         if not app_state.set_evaluation(self.state, revision_id, result):
             return
         self.eval_panel.set_evaluation(result)
@@ -570,6 +655,31 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Ekspor gagal", f"{type(exc).__name__}: {exc}")
             return
         self.status_label.setText("Diekspor: " + ", ".join(written))
+
+    def on_export_xes(self) -> None:
+        """Ekspor seluruh event pada log aktif melalui fungsi Shakila."""
+        if self.state.active_df is None:
+            QMessageBox.information(self, "Belum ada log", "Impor file XES terlebih dahulu.")
+            return
+        export_xes = getattr(exporter, "export_xes", None)
+        if not callable(export_xes):
+            QMessageBox.information(
+                self, "Ekspor XES belum tersedia",
+                "Fungsi export_xes dari modul Shakila belum terintegrasi.",
+            )
+            return
+        default = Path.home() / f"{Path(self._dataset_name()).stem}_aktif.xes"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Ekspor log aktif sebagai XES", str(default), "XES (*.xes *.xes.gz)"
+        )
+        if not path:
+            return
+        try:
+            written = export_xes(self.state.active_df, path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Ekspor XES gagal", f"{type(exc).__name__}: {exc}")
+            return
+        self.status_label.setText(f"Log aktif diekspor: {written}")
 
     def on_export_filter(self) -> None:
         result = self.last_filter_result
