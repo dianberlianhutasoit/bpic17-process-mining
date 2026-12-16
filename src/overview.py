@@ -555,7 +555,9 @@ def build_statistics(log: Any, *, precision: int = 4) -> dict[str, Any]:
 
     has_lifecycle = COL_LIFECYCLE in df.columns
     has_resource = COL_RESOURCE in df.columns
-    has_timezone_offset = COL_UTC_OFFSET_MINUTES in df.columns
+    has_timezone_offset = (
+        COL_UTC_OFFSET_MINUTES in df.columns and bool(df[COL_UTC_OFFSET_MINUTES].notna().all())
+    )
     case_attribute_types, case_attribute_details = inspect_case_attributes(df)
     case_attributes = list(case_attribute_types.keys())
     attribute_summary = _build_attribute_summary(df)
