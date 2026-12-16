@@ -17,3 +17,5 @@ Thumbs.db
 
 *.log
 *.tmp
+# Keluaran skrip angka acuan UAS
+hasil_acuan/
