@@ -1,3 +1,4 @@
+# File: C:\proyek\bpic17-process-mining\src\main_window.py
 """Jendela utama Tahap 2: aplikasi process mining general-purpose.
 
 Alur: Import -> Statistics -> Filter -> Cases -> Reset -> Discovery -> Evaluation.
@@ -461,6 +462,7 @@ class MainWindow(QMainWindow):
         if summary["matching_cases"] == 0:
             # Hasil kosong valid (bukan error), tetapi log kosong tidak bisa dianalisis lebih lanjut.
             text = f"Filter {exporter.describe_filter(spec)}: tidak ada case yang lolos."
+            self.filter_panel.set_result_summary(summary, note="log aktif tidak diubah")
             self.status_label.setText(f"{text} Log aktif tidak diubah.")
             QMessageBox.information(self, "Tidak ada case", f"{text}\nLog aktif tidak diubah.")
             return
@@ -469,10 +471,17 @@ class MainWindow(QMainWindow):
         self.last_filter_result = result
         self.last_filter_chain = [dict(item) for item in self.state.filter_specs]
         self._clear_model_views()
+        self.filter_panel.set_result_summary(summary)
+        # Kalimat pertama tetap sama seperti sebelumnya; ditambah persentase terhadap input
+        # filter (soal yang menanyakan persentase dalam kelompok hasil) dan event yang dibuang.
         self._status_note = (
             f"{summary['matching_cases']:,} case lolos dari {summary['denominator_cases']:,} "
-            f"case log asal ({summary['percentage']:.4f}%)"
+            f"case log asal ({summary['percentage']:.4f}%)  |  "
+            f"dari {summary['input_cases']:,} case input filter: {summary['percentage_of_input']:.4f}%"
         )
+        removed = int(summary.get("removed_events", 0) or 0)
+        if removed:
+            self._status_note += f"  |  {removed:,} event dibuang"
         self._start_statistics()
 
     def on_reset_filters(self) -> None:
@@ -482,6 +491,7 @@ class MainWindow(QMainWindow):
         self.last_filter_result = None
         self.last_filter_chain = []
         self._clear_model_views()
+        self.filter_panel.set_result_summary(None)
         self._status_note = "Filter direset ke log asli"
         self._start_statistics()
 
