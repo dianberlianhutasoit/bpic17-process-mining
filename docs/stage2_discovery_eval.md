@@ -8,29 +8,35 @@ Dokumen ini merangkum interface, konfigurasi eksperimen, hasil aktual Exercise 1
 
 ```python
 from src.discovery import discover_model
-from src.evaluation import evaluate_model
+from src.evaluation import compare_models, evaluate_model
 from src.evaluation_panel import EvaluationPanel
 
-model = discover_model(active_df, "alpha")          # atau "inductive" (noise_threshold=0.0)
+model = discover_model(active_df, "alpha")          # "heuristics" atau "inductive" juga didukung
 result = evaluate_model(active_df, model)           # wajib snapshot active_df yang sama
 panel.set_evaluation(result)                        # panggil panel.clear() saat log/filter/model berubah
+
+# Matriks perbandingan tiga miner untuk evaluasi UAS
+comparison = compare_models(active_df)               # alpha, heuristics, inductive
+comparison["table"]                                 # metrik -> algoritma -> nilai
 ```
 
 - Jalankan `discover_model` dan `evaluate_model` di background worker (`QThread`) dengan pemeriksaan `revision_id` agar GUI tidak membeku dan hasil usang (*stale*) tidak ditampilkan.
 - `discover_model` melempar `DiscoveryError`; `evaluate_model` melempar `EvaluationError` atau `DiscoveryError` bila input/model tidak valid atau snapshot log berubah.
 - Kontrak metadata memakai `case_count` dan `event_count` sesuai `docs/stage2_contract.md` dan `src/contracts.py`.
 - Nilai `None` pada hasil evaluasi berarti **N/A** (bukan `0`), dan penyebab kegagalan dicatat di `result["errors"]`.
-- Pemeriksaan `soundness` dijalankan pada proses terpisah dengan batas waktu default **60 detik** (`DEFAULT_SOUNDNESS_TIMEOUT`, dapat diubah via parameter `soundness_timeout`). Entry point aplikasi (`main.py`) harus menjaga blok `if __name__ == "__main__":`.
+- Pemeriksaan `soundness` dijalankan pada proses terpisah dengan batas waktu default **120 detik** (`DEFAULT_SOUNDNESS_TIMEOUT`, dapat diubah via parameter `soundness_timeout`). Entry point aplikasi (`main.py`) harus menjaga blok `if __name__ == "__main__":`.
+
+> Catatan: hasil pada bagian 3–4 adalah eksperimen Stage 2 terdahulu di Sepsis, bukan hasil BPIC2012. Untuk instruksi dan angka acuan UAS BPIC2012, gunakan `docs/uas_tio_discovery_evaluation.md` dan file acuan yang dibagikan.
 
 ---
 
 ## 2. Preprocessing & Fungsi Wajib PM4Py
 
-- **Preprocessing identik untuk Alpha & Inductive serta evaluasi (`prepare_event_log`)**:
+- **Preprocessing identik untuk Alpha, Heuristics, Inductive, dan evaluasi (`prepare_event_log`)**:
   - Mempertahankan 3 kolom wajib XES: `case:concept:name`, `concept:name`, `time:timestamp`. Kolom `lifecycle:transition` dan `org:resource` bersifat opsional (Sepsis tidak memiliki `org:resource`, hanya `org:group`).
   - Timestamp dikonversi ke UTC dan diurutkan per case berdasarkan `(case:concept:name, time:timestamp, _orig_pos)` menggunakan `mergesort` (sesuai aturan kontrak 10). DataFrame asal tidak dimutasi.
 - **Fungsi PM4Py yang dipanggil (parameter default sesuai instruksi)**:
-  - Discovery: `pm4py.discover_petri_net_alpha(log)` dan `pm4py.discover_petri_net_inductive(log, noise_threshold=0.0)`
+  - Discovery: `pm4py.discover_petri_net_alpha(log)`, `pm4py.discover_petri_net_heuristics(log)` (parameter default), dan `pm4py.discover_petri_net_inductive(log, noise_threshold=0.0)`
   - Soundness: `pm4py.check_soundness(net, im, fm)` (mengambil komponen Boolean `result[0]`, bukan `bool(tuple)`)
   - Fitness: `pm4py.fitness_token_based_replay(log, net, im, fm)["log_fitness"]`
   - Precision: `pm4py.precision_token_based_replay(log, net, im, fm)`

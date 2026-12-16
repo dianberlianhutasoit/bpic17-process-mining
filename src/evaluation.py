@@ -21,13 +21,13 @@ import pandas as pd
 import pm4py
 
 from src.constants import COL_CASE_ID
-from src.discovery import prepare_event_log
+from src.discovery import SUPPORTED_ALGORITHMS, discover_model, prepare_event_log
 
-METRIC_NAMES: tuple[str, ...] = ("fitness", "precision", "generalization", "simplicity")
+METRIC_NAMES: tuple[str, ...] = ("soundness", "fitness", "precision", "generalization", "simplicity")
 MAX_DIAGNOSTIC_CHARS: int = 500
 # check_soundness (WOFLAN) bisa berjalan sangat lama pada net yang banyak cabang paralel.
 # 60 detik cukup untuk model yang dapat diselesaikan WOFLAN, sekaligus menjaga GUI tetap praktis.
-DEFAULT_SOUNDNESS_TIMEOUT: float = 60.0
+DEFAULT_SOUNDNESS_TIMEOUT: float = 120.0
 
 
 class EvaluationError(ValueError):
@@ -178,7 +178,7 @@ def evaluate_model(
     result: dict[str, Any] = {
         "soundness": None,
         "diagnostics": {},
-        **{name: None for name in METRIC_NAMES},
+        **{name: None for name in METRIC_NAMES if name != "soundness"},
         "errors": [],
     }
 
@@ -221,3 +221,31 @@ def evaluate_model(
     )
     run("simplicity", lambda: _as_metric(pm4py.simplicity_petri_net(*fresh_model())))
     return result
+
+
+def compare_models(
+    df: pd.DataFrame,
+    models: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    soundness_timeout: float | None = DEFAULT_SOUNDNESS_TIMEOUT,
+) -> dict[str, Any]:
+    """Evaluate Alpha, Heuristics and Inductive on the same event-log snapshot.
+
+    Returns row-oriented table data and per-algorithm details. A failed metric
+    remains ``None`` and its explanation is retained in ``details``.
+    """
+    log = prepare_event_log(df)
+    if models is None:
+        models = {name: discover_model(log, name) for name in SUPPORTED_ALGORITHMS}
+    missing = [name for name in SUPPORTED_ALGORITHMS if name not in models]
+    if missing:
+        raise EvaluationError(f"Model belum tersedia: {', '.join(missing)}.")
+    evaluations = {
+        name: evaluate_model(log, models[name], soundness_timeout=soundness_timeout)
+        for name in SUPPORTED_ALGORITHMS
+    }
+    table = {
+        metric: {name: evaluations[name][metric] for name in SUPPORTED_ALGORITHMS}
+        for metric in METRIC_NAMES
+    }
+    return {"algorithms": list(SUPPORTED_ALGORITHMS), "table": table, "details": evaluations}
